@@ -1,0 +1,2009 @@
+'use strict';
+const $=s=>document.querySelector(s);
+const modal=$('#modal');
+const tplDrawer=$('#tplDrawer');
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const icons={
+  logout:'M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5 M9 12h12m-5-5 5 5-5 5',
+  open:'M13 4h7v7 M20 4l-9 9 M10 6H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5',
+  cube:'M2 8l10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5',
+  quota:'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0',
+  cpu:'M5 5h14v14H5z M9 9h6v6H9z M8 2v3m4-3v3m4-3v3M8 19v3m4-3v3m4-3v3M2 8h3m-3 4h3m-3 4h3M19 8h3m-3 4h3m-3 4h3',
+  mem:'M2 6h20v11H2z M6 10v3m4-3v3m4-3v3m4-3v3 M5 17v2m4-2v2m6-2v2m4-2v2',
+  disk:'M2 14l4-9h12l4 9v6H2z M2 14h20 M6 17h1m3 0h1',
+  load:'M3.5 18a10 10 0 1 1 17 0 M12 14l5-7 M12 14h.1',
+  net:'M1 13h6l3-10 4 18 3-9h6', up:'M12 20V4 M5 11l7-7 7 7',down:'M12 4v16 M5 13l7 7 7-7',
+  globe:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2c-7 5-7 15 0 20 7-5 7-15 0-20',
+  time:'M3 11a9 9 0 1 1 2 7M3 5v6h6 M12 7v5l4 2',
+  date:'M4 5h16v16H4z M4 10h16 M8 3v4m8-4v4',
+  chip:'M3 4h18v6H3z M3 14h18v6H3z M7 7h1 M7 17h1'
+};
+const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true" class="ico i-${k}"><path d="${icons[k]}"/></svg>`;
+const num=Number.isFinite;
+const fmt=(v,div=1,places=2)=>num(v)?(v/div).toFixed(places):'—';
+const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit'});
+const time=t=>t?clock.format(t*1000):'—';
+const day=t=>t?date.format(t*1000):'—';
+const stamp=t=>t?day(t)+' '+time(t):'暂无样本';
+const short=t=>t?t.slice(5).replace('-','/'):'待核对';
+const err=k=>({timeout:'超时',failed:'失败',invalid:'数据异常'})[k]||'—';
+const ms=v=>num(v)?(v<10?v.toFixed(2):Math.round(v))+' ms':err(v);
+const pct=n=>num(n)?n.toFixed(1)+'<small>%</small>':'—';
+const rate=n=>!num(n)?'—':n*8<1000?Math.round(n*8)+'<small> bps</small>':n*8<1e6?fmt(n*8,1e3,1)+'<small> Kbps</small>':
+  n*8<1e9?fmt(n*8,1e6)+'<small> Mbps</small>':fmt(n*8,1e9)+'<small> Gbps</small>';
+function bytes(n) {
+  if (!num(n)) return '—';
+  const i=Math.min(4,Math.max(0,Math.floor(Math.log2(n||1)/10)));
+  return Number((n/1024**i).toFixed(i>=3?2:i===2?1:0))+' '+['B','KiB','MiB','GiB','TiB'][i];
+}
+function duration(n) {
+  if(!num(n)) return '—';
+  return n>=86400?Math.floor(n/86400)+' 天':n>=3600?Math.floor(n/3600)+' 小时':Math.floor(n/60)+' 分';
+}
+const live=h=>!data.disconnected&&h?.presence?.reason==='fresh'&&!h.stale;
+const latest=d=>d.history.at(-1);
+const vantage=d=>({tunnel:'Mac 系统隧道',mixed:'混合路由',container:'容器网络',host:d.source}[latest(d)?.route]||d.source);
+const styles=['glass','obsidian','swiss','classic','ascii','terminal','activity','noc','ink','pixel'];
+const tunnel=()=>['tunnel','mixed'].includes(latest(data)?.route);
+const tcpTitle=()=>tunnel()?'隧道建连':'TCP 延迟';
+let theme='glass',data=null,view='',selected=null,fromDetail=false,pending=false,revision=0;
+let timer,request,generation=0;
+const cardFor=id=>data?.cards.find(c=>c.id===id);
+const isJ=c=>c.kind==='jms';
+const isFlagship=()=>['glass','obsidian','swiss'].includes(theme);
+const useIcons=()=>['glass','obsidian','classic'].includes(theme);
+const isPaper=()=>theme==='ascii';
+const isTui=()=>theme==='terminal';
+const nodeNames=['S1','S2','S3','S4','S5','S801'];
+const records=keys=>data.history.filter(r=>keys.some(k=>Object.hasOwn(r.values,k)));
+const valueLabel=(n,unit)=>num(n)?`${n.toFixed(2)}<small>${unit}</small>`:'—';
+const delay=v=>num(v)?valueLabel(v,'ms'):err(v);
+const failure=v=>v!=null&&!num(v);
+const repeat=(n,draw)=>Array.from({length:n},(_,i)=>draw(i)).join('');
+function bar(value,color,count=20){
+  const fraction=num(value)?Math.min(1,Math.max(0,value/100)):0;
+  if(!num(value))return '<span class="no-bar" aria-hidden="true"></span>';
+  if(theme==='activity'||theme==='noc')return `<svg class="bar ${color}" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect class="dim" width="100" height="10"/><rect width="${100*fraction}" height="10" fill="currentColor"/></svg>`;
+  if(theme==='ink')return `<svg class="bar ${color}" viewBox="0 0 200 10" preserveAspectRatio="none" aria-hidden="true"><rect width="${200*fraction}" height="10" fill="currentColor"/>${repeat(19,i=>`<path d="M${(i+1)*10} 0v${i%5===4?10:4}" stroke="currentColor"/>`)}</svg>`;
+  if(theme==='pixel')count=count>14?18:10;
+  if(isPaper()){
+    const cells=count>14?22:10;
+    return `<span aria-hidden="true" class="chars ${color}">[${repeat(cells,i=>{
+      const part=cells*fraction-i;
+      return part>=.99?'<b>#</b>':part>0?'<b>+</b>':'<i>.</i>';
+    })}]</span>`;
+  }
+  const gap=isTui()?1.4:2.2, w=count*10-gap;
+  const cells=repeat(count,i=>`<rect x="${10*i}" width="${10-gap}" height="10" rx="${isTui()||theme==='pixel'?0:2.5}"/>`);
+  return `<svg class="bar ${color}" viewBox="0 0 ${w} 10" preserveAspectRatio="none" aria-hidden="true">
+    <g class="dim">${cells}</g><svg width="${w*fraction}" height="10" overflow="hidden"><g fill="currentColor">${cells}</g></svg></svg>`;
+}
+// Keep gaps between samples. An isolated success still gets a point.
+function lineGraph(pts,peak,color){
+  const pixel=theme==='pixel',paper=theme==='ink';
+  let curve='',dots='',first=0,out='';
+  const flush=()=>{
+    if(!curve)return;
+    if(!paper&&!pixel)out+=`<path d="${curve} V40H${first}Z" fill="currentColor" opacity=".13"/>`;
+    out+=`<path d="${curve}" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke" stroke-width="${paper?1.5:1.7}"/>`;
+    curve='';
+  };
+  pts.forEach((n,i)=>{
+    const x=i*10+5;
+    if(!num(n)){
+      flush();
+      if(failure(n))dots+=`<path class="fail" d="M${x-4} 5l4 7 4-7v30l-4-7-4 7Z"/>`;
+      return;
+    }
+    const y=pixel?36-4*Math.round(8*n/peak):+(37-34*n/peak).toFixed(2);
+    if(!curve){
+      first=x;curve=`M${x} ${y}`;
+    }else if(pixel||theme==='noc')curve+=`H${x}V${y}`;
+    else curve+=`L${x} ${y}`;
+    if(pixel||paper||!num(pts[i-1])||!num(pts[i+1])){
+      dots+=pixel?`<rect x="${x-3}" y="${y-2.5}" width="6" height="5"/>`:`<circle cx="${x}" cy="${y}" r="2.1"/>`;
+    }
+  });
+  flush();
+  return `<svg class="spark ${color}" viewBox="0 0 ${pts.length*10} 40" preserveAspectRatio="none" aria-hidden="true">${out}<g fill="currentColor">${dots}</g></svg>`;
+}
+// Missing samples leave holes. A failed connection always gets its own mark.
+function spark(values,color='blue',size=30,peak=0,rows=1){
+  const samples=values.slice(-size);
+  const pts=Array(size-samples.length).fill(null).concat(samples);
+  const max=peak||Math.max(.01,...pts.filter(num));
+  if(['activity','noc','ink','pixel'].includes(theme))return lineGraph(pts,max,color);
+  if(isPaper()){
+    const line=repeat(rows,j=>`<span>${pts.map(v=>{
+      if(failure(v))return '<em>!</em>';
+      if(!num(v))return '<i> </i>';
+      const h=v/max*rows-(rows-j-1);
+      return h<=0?'<i> </i>':`<i>${'.,:+*#'[Math.min(5,Math.floor(h*6))]}</i>`;
+    }).join('')}</span>`);
+    return `<span aria-hidden="true" class="trace ${color}">${line}</span>`;
+  }
+  const marks=pts.map((v,i)=>{
+    const x=i*10;
+    if(failure(v))return `<rect class="fail" x="${x+2}" y="1" width="6" height="38"/>`;
+    if(!num(v))return '';
+    if(isTui()){
+      const height=Math.round(v/max*10) || (v>0?1:0);
+      return repeat(height,n=>`<rect x="${x+1}" y="${36-n*4}" width="8" height="3.15" opacity="${n===height-1?1:.57}"/>`);
+    }
+    const height=37*v/max;
+    return `<rect x="${x+1}" y="${39-height}" width="7.6" height="${height}" rx="1.7"/>`;
+  }).join('');
+  return `<svg class="spark ${color}" aria-hidden="true" viewBox="0 0 ${size*10} 40" preserveAspectRatio="none">
+    <g fill="currentColor">${marks}</g></svg>`;
+}
+function regionCode(region=''){
+  if(/^[\u{1F1E6}-\u{1F1FF}]{2}$/u.test(region))
+    return Array.from(region,c=>String.fromCharCode(c.codePointAt(0)-0x1F1E6+65)).join('');
+  return /^[a-z]{2}$/i.test(region)?region.toUpperCase():'—';
+}
+function osMark(meta) {
+  const os=meta.os||'';
+  const image=os.includes('Ubuntu')?`<svg viewBox="0 0 24 24" class="os" aria-hidden="true">
+    <circle cx="12" cy="12" r="8" fill="none" stroke="#ed541d" stroke-width="3.6" stroke-dasharray="13 3.75" stroke-dashoffset="6"/>
+    <g fill="#ed541d" stroke="var(--card)" stroke-width="1.2"><circle cx="3" cy="12" r="3.5"/><circle cx="16.5" cy="4" r="3.5"/><circle cx="16.5" cy="20" r="3.5"/></g></svg>`:
+    os.includes('Debian')?`<svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 23C-3 14 5-1 15 2c10 3 5 15-2 13C7 14 10 7 14 9c-3 0-4 4-1 5 6 2 9-9 1-10C5 2 1 15 11 23Z" fill="#e5084d"/></svg>`:icon('chip');
+  return (meta.region?`<span class="flag">${esc(meta.region)}</span>`:'')+image;
+}
+function statusFor(c){
+  const h=data.hosts[c.id],q=data.quotas[c.id],p=h?.presence;
+  if(data.disconnected)return ['状态未知','pending','disconnected'];
+  if(c.missing)return ['来源失效','bad','missing'];
+  if(isJ(c)){
+    if(q.error)return ['同步'+err(q.error),'bad'];
+    return !q.stale?['已同步','online']:q.at?['已过期','bad']:['待同步','pending'];
+  }
+  if(c.tcpOnly||p?.status==='tcp')return ['仅 TCP','pending','tcp'];
+  if(p?.status==='online')return p.reason==='retry'?['在线 · 重试','pending','retry']:['在线','online','fresh'];
+  if(p?.status==='offline')return ['离线','bad offline',p.reason];
+  if(p?.status==='pending')return [c.push?'待接入':'待采集','pending',p.reason];
+  if(['denied','invalid','failed'].includes(p?.reason))return ['采集异常','bad',p.reason];
+  return ['状态未知','pending',p?.reason];
+}
+function presenceInfo(c){
+  if(isJ(c)||c.tcpOnly)return '';
+  const h=data.hosts[c.id],p=h.presence;
+  const [label,style,reason]=statusFor(c);
+  const source=c.push?'探针':'只读采集';
+  const why={
+    fresh:c.push?'已收到有效探针心跳':'已取得有效主机样本',
+    retry:h.error==='timeout'?'最近采集超时，仍在 100 秒宽限期内':'样本延迟，仍在 100 秒宽限期内',
+    timeouts:`只读采集连续 ${p?.timeouts} 次超时，超过 100 秒未成功`,
+    heartbeat:'超过 100 秒未收到有效探针心跳',
+    enroll:'等待探针注册并上报首份样本',first:'等待首次采集',
+    no_sample:'采集超时，尚无成功记录',missing:'采集来源缺失，请检查接入配置',
+    denied:'访问被拒绝，请检查凭据、权限和主机身份',
+    invalid:'采集数据无效，请检查采集源和系统时间',
+    failed:'采集失败，请检查采集源、权限与网络',
+    clock:'样本时间异常，请检查系统时间',observing:'面板刚启动或恢复，正在重新观察心跳',
+    paused:'采集记录中断，等待新一轮采集',confirming:'采集超时，等待连续结果确认',
+    unconfirmed:source+'中断，缺少其他主机的新样本，无法排除面板断网',
+    disconnected:'浏览器与面板断开连接，正在重试'
+  }[reason]||'等待有效监控数据';
+  const stampAt=p?.lastSuccess||h.at;
+  const last=stampAt?'最近成功 '+stamp(stampAt):'尚未成功采集';
+  const note=reason==='timeouts'||reason==='heartbeat'?'仅表示监控失联，无法判断主机是否关机。':'';
+  return `<section class="presence ${style}"><div><b>${label}</b> · ${why}</div>
+    <span>${last}${h.at&&!live(h)?' · 保留上次读数':''}${note?'。'+note:''}</span></section>`;
+}
+function identity(c){
+  const j=isJ(c),m=c.meta;
+  const [label,state]=statusFor(c);
+  const subtitle=j?m.package||'Just My Socks · 六节点共享':[(m.os||'Linux').replace('GNU/Linux ','').replace(/ \([^)]+\)$/,''),m.arch,m.virtualization].filter(Boolean).join(' · ');
+  const region=j?'JMS':regionCode(m.region);
+  const mark=['glass','obsidian','classic','activity'].includes(theme)?(j?icon('cube'):osMark(m)):`<span class="region">${isPaper()?'['+region+']':region}</span>`;
+  return `<div class="identity"><div class="name">${mark}<strong>${esc(c.name)}</strong></div>
+    <span class="state ${state}">${esc(label)}</span><span class="subtitle">${esc(subtitle)}</span></div>`;
+}
+function quota(c,full=false){
+  if(c.tcpOnly)return '<section class="quota"><div class="qtitle">监控目标</div><div class="qvalue"><strong>仅测 TCP</strong></div><p>未接入资源及流量探针</p></section>';
+  const q=data.quotas[c.id], j=isJ(c),bill=c.mode==='bill',u=j||bill?1e9:2**30,unit=j||bill?'GB':'GiB';
+  const valid=num(q.used)&&num(q.limit)&&q.limit>0&&!q.expired;
+  const stale=q.stale&&q.at, excess=valid&&q.used>q.limit;
+  const open=!j&&!bill&&!c.limit;
+  const unlimited=open&&(!c.push||c.unlimited);
+  const percent=valid?q.used/q.limit*100:null;
+  const amount=valid?(q.used>=q.limit?`0<small>${unit}</small>`:valueLabel((q.limit-q.used)/u,unit)):unlimited?'不限流量':open?'未设额度':'—';
+  const usage=open?'本期 '+bytes(q.used):`${q.expired?'上期':'已用'} ${fmt(q.used,u)} / ${q.limit?Number(fmt(q.limit,u)):'—'} ${unit}`;
+  const zone=c.push?c.zone:c.limit?'UTC':'Asia/Shanghai';
+  const rule=({both:'双向',tx:'出站',rx:'入站'})[c.direction]||'双向';
+  const source=j?'官方用量':bill?'账单快照':rule+'估算';
+  const cycle=j?`每月 ${c.day} 日重置 · 洛杉矶`:
+    bill?`${short(q.next)} 重置 · ${short(q.at)} 快照`:
+    unlimited?`无配额重置 · ${q.since?day(q.since)+' 起统计':'待采集'}`:
+    `每月 ${c.day} 日${open?'统计':'重置'} · ${zone==='Asia/Shanghai'?'北京时间':esc(zone)}`;
+  const note=excess?'超出 '+fmt(q.used-q.limit,u)+' '+unit:q.expired?'跨期失效':q.gaps?'覆盖不完整':'';
+  const extra=full&&!j?(bill?'供应商账单快照 · '+(q.at||'暂无记录'):'探针估算 · '+rule+'累计自 '+stamp(q.since)+(c.limit?'<br>下次重置 '+q.next:'')):'';
+  const percentText=valid?percent.toFixed(2)+'%':c.bandwidth?c.bandwidth+' Mbps':'';
+  return `<section class="quota${j?' jquota':''}">
+    <div class="qtitle"><span>${stale?'上次剩余':'剩余流量'}</span><span>${source}${stale?' · <em>已过期</em>':''}</span></div>
+    <div class="qvalue"><strong class="${excess?'bad':''}">${amount}</strong>${note?'<em>'+note+'</em>':''}</div>
+    ${valid?bar(percent,excess?'red':'blue',isTui()?32:24):'<div class="no-limit"></div>'}
+    <div class="usage"><span>${usage}</span><span>${percentText}</span></div>
+    <div class="cycle">${useIcons()?icon('date'):''}${cycle}</div>
+    ${j?'<div class="next">下次重置 <b>'+q.next+'</b></div>':''}
+    ${extra?'<p>'+extra+'</p>':''}</section>`;
+}
+const sampleLabel=c=>{
+  const h=data.hosts[c.id],q=data.quotas[c.id];
+  if(isJ(c))return `JMS 官方 · 每 5 分钟 <time>${stamp(q.at)}</time>`;
+  return `${c.push?'探针上报':c.probe?'只读探针':'仅 TCP'}${h.at&&!live(h)?' · 上次数据':''} <time>${h.at?(live(h)?time(h.at):stamp(h.at).slice(0,-3)):'暂无样本'}</time>`;
+};
+function latency(c,full=false){
+  const rows=records(c.keys), r=rows.at(-1);
+  const values=k=>rows.map(x=>x.values[k]);
+  const when=data.tcp_stale&&r?'已过期':r?time(r.at):'待测量';
+  const title=`data-history="${c.id}" aria-label="${esc(c.name)} TCP 对比"`;
+  const source=`<span class="lat-source">${vantage(data)} · 每分钟 <time class="${data.tcp_stale?'bad':''}">${when}</time></span>`;
+  if(!isJ(c)){
+    const k=c.keys[0],entry=data.tcp[k],v=entry?.latest;
+    const text=!k?c.port||c.portEnabled?'等待公网来源':'未开启':data.tcp_stale?'已过期':r?delay(v):'待测量';
+    return `<button class="latency" ${title}><span class="tcp-name">${useIcons()?icon('net'):''}${tcpTitle()}</span>
+      <span class="tcp-chart">${spark(values(k),'blue',30,0,isPaper()?2:1)}</span>
+      <b class="${failure(v)||data.tcp_stale?'bad':''}">${text}</b>
+      <span class="tcp-stat">中位 ${delay(entry?.median)} · 失败 ${entry?.total?entry.failures:'—'}</span>
+      ${full?source:''}<span class="more" aria-hidden="true">›</span></button>`;
+  }
+  const vs=c.keys.map(k=>data.tcp[k]?.latest);
+  const best=Math.min(...vs.filter(num));
+  const scale=Math.max(.01,...c.keys.flatMap(k=>values(k).filter(num)));
+  return `<button class="nodes" ${title}>
+    <span class="nodeTitle">${tcpTitle()} <span>最近 30 轮 ›</span></span>
+    <span class="nodegrid">${nodeNames.map((name,i)=>{
+      const k=c.keys[i],v=vs[i];
+      return `<span class="node ${failure(v)?'bad':v>=500?'slow':v===best&&!data.tcp_stale&&!tunnel()?'best':''}">
+       <span>${name}</span>${spark(values(k),'blue',isPaper()?14:30,scale)}
+       <b>${delay(v)}</b></span>`;
+    }).join('')}</span>${source}</button>`;
+}
+const sensors=[['cpu','CPU','blue'],['mem','内存','purple'],['disk','磁盘','orange'],['load','负载','green']];
+function resources(c,detail=false){
+  const h=data.hosts[c.id], m=c.meta, cores=h.cpu_cores||m.cpu_cores;
+  const compact=n=>n>=1024**2&&n<1024**3?Math.round(n/1024**2)+' MiB':bytes(n);
+  const meters=sensors.map(([key,name,color])=>{
+    const v=h[key], total=h[key+'_total']||m[key+'_total'];
+    const used=num(v)&&total?compact(v*total/100):'—',cap=total?compact(total):'—';
+    const capacity=used.split(' ')[1]===cap.split(' ')[1]?used.split(' ')[0]:used;
+    const info=key==='cpu'?(cores?cores+' 核':'核数未知'):key==='load'?'1 分钟':total?capacity+' / '+cap:'容量未知';
+    const ratio=key==='load'?(num(v)&&cores?v/cores*100:null):v;
+    return `<div class="meter"><span class="sensor">${useIcons()?icon(key):''}${name}</span>
+      <b>${key==='load'?fmt(v):pct(v)}</b>${theme==='activity'&&!detail&&h.trend.some(p=>num(p[key]))?spark(h.trend.map(p=>p[key]),color,30,key==='load'?0:100):bar(ratio,color,isTui()?16:14)}
+      <span class="spec">${info}</span></div>`;
+  }).join('');
+  return `<div class="meters">${meters}</div>`;
+}
+function netRate(v){
+  if(!num(v)||!isTui())return rate(v);
+  const unit=v*8>=1e9?3:v*8>=1e6?2:v*8>=1e3?1:0;
+  return valueLabel(v*8/1000**unit,['bps','Kbps','Mbps','Gbps'][unit]);
+}
+function traffic(c){
+  const h=data.hosts[c.id];
+  const half=(dir,label,color,iconId,total,meta)=>{
+    const points=h.trend.map(p=>p[dir]);
+    return `<div class="half ${color}"><span class="direction">${useIcons()?icon(iconId):dir==='tx'?'↑':'↓'}${label}</span>
+      <strong>${netRate(h[dir])}</strong>${spark(points,color,isPaper()?10:24)}
+      <span class="total">${total} ${bytes(h[meta])}</span></div>`;
+  };
+  return `<div class="traffic">${half('tx','上行','blue','up','出站','totalTx')}${half('rx','下行','green','down','入站','totalRx')}</div>`;
+}
+function lifetime(c){
+  const h=data.hosts[c.id];
+  return `<div class="bottom"><span>${useIcons()?icon('date'):''}到期 <b>${c.expires?short(c.expires):'—'}</b></span>
+      <span>${useIcons()?icon('time'):''}运行 <b>${duration(h.uptime)}</b></span></div>`;
+}
+function footer(c){
+  return `<div class="sampletime"><span>${sampleLabel(c)}</span>${isJ(c)?'':'<span>'+vantage(data)+'</span>'}</div>`;
+}
+function cardHTML(c){
+  const j=isJ(c),head=identity(c), bill=quota(c), ping=latency(c), end=footer(c);
+  if(c.tcpOnly)return head+bill+ping+`<div class="sampletime">${vantage(data)} · 每分钟测量</div>`;
+  if(theme==='activity')return `<div class="process">${head}${j?'':lifetime(c)}${end}</div>${bill}${j?'':resources(c)+traffic(c)}${ping}`;
+  if(theme==='noc')return `<div class="rackHeading">${head}${end}</div>
+    <div class="rackData">${bill}${ping}</div>${j?'':resources(c)+traffic(c)+lifetime(c)}`;
+  if(theme==='ink')return `${head}${bill}${j?'':resources(c)}${ping}${j?'':traffic(c)+lifetime(c)}${end}`;
+  if(theme==='pixel')return `${head}<div class="cartridge"><div class="screen">${bill}${j?'':ping}</div>
+    <div class="readout">${j?ping:resources(c)+traffic(c)}</div></div>${j?'':lifetime(c)}${end}`;
+  if(isTui()){
+    const parts=j?'':`<div class="rack sensors">${resources(c)}${lifetime(c)}</div>
+      <div class="rack io">${traffic(c)}</div>`;
+    return `<div class="rail">${head}${end}</div><div class="console-row">${bill}${parts}${ping}</div>`;
+  }
+  if(isPaper()){
+    return `${head}<div class="book">${bill}${j?ping:resources(c)+ping+traffic(c)}</div>
+      <div class="print-foot">${j?'':lifetime(c)}${end}</div>`;
+  }
+  return head+bill+ping+(j?'':resources(c)+traffic(c)+lifetime(c))+end;
+}
+function historyHTML(c){
+  const sub=isJ(c);
+  const list=sub?c.keys.map((key,i)=>[key,nodeNames[i],false]):
+    data.cards.filter(x=>!isJ(x)).map(x=>[x.keys[0],x.name,x===c]);
+  const rows=records(list.map(x=>x[0]));
+  const peak=list.reduce((high,[k])=>Math.max(high,...rows.map(r=>r.values[k]).filter(num)),.01);
+  const range=rows.length?`${time(rows[0].at)} — ${time(rows.at(-1).at)} · ${rows.length} 轮`:'暂无建连样本';
+  const graph=list.map(([key,name,active])=>{
+    const entry=data.tcp[key], pts=rows.map(r=>r.values[key]);
+    const title=rows.map((x,i)=>time(x.at)+' '+ms(pts[i])).join('&#10;');
+    return `<div class="comparison ${active?'focus':''}">
+      <b class="series">${esc(name)}</b>
+      <div class="plot" title="${title}">${spark(pts,active?'green':'blue',30,peak,4)}</div>
+      <b class="${failure(entry?.latest)?'bad':''}"><small>最新 </small>${delay(entry?.latest)}</b>
+      <span><small>中位 </small>${delay(entry?.median)}</span>
+      <span class="${entry?.failures?'bad':''}"><small>失败 </small>${entry?.total?entry.failures:'—'}</span></div>`;
+  }).join('');
+  return `<div class="range"><b>${vantage(data)}</b><span>${range}</span>${data.tcp_stale?'<em>已过期</em>':''}</div>
+    <div class="comparison labels"><span>${sub?'节点':'主机'}</span><span>由旧到新 →</span><span>最新</span><span>中位数</span><span>失败</span></div>
+    <div class="series-list">${graph||'<p>正在等待采集</p>'}</div>
+    <p class="legend">每分钟建连，5 秒超时 · ${theme==='ink'?'黑色竖标':isPaper()?'红色 ! ':'红色标记'}表示失败，成功样本计算中位数。${tunnel()?'隧道可能提前应答，无法据此判断远端延迟或可用性。':''}</p>
+    ${rows.length?`<details id="raw" ${isTui()?'open':''}><summary>逐轮读数（ms）</summary><div class="scroll"><table><thead><tr><th>时间</th>${list.map(([,n])=>'<th>'+esc(n)+'</th>').join('')}</tr></thead>
+    <tbody>${rows.slice().reverse().map(r=>`<tr><th>${time(r.at)}</th>${list.map(([k])=>`<td class="${failure(r.values[k])?'bad':''}">${ms(r.values[k]).replace(' ms','')}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`:''}`;
+}
+function infoHTML(c){
+  const h=data.hosts[c.id],m=c.meta;
+  const attrs=[['操作系统',m.os],['架构',m.arch],['处理器',m.cpu_name],['虚拟化',m.virtualization],
+    ['内核',m.kernel_version],['地区',m.region],['到期',c.expires],['运行时长',duration(h.uptime)]];
+  const metrics=[...sensors,['tx','上行','blue'],['rx','下行','green']];
+  const facts=`<section class="facts"><div class="line"><h3>实例信息</h3><span>${stamp(h.at)}</span></div>
+    <dl>${attrs.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v||'—')}</dd></div>`).join('')}</dl></section>`;
+  const stats=`<section class="stats"><div class="line"><h3>资源与网络</h3><span>累计值自本次开机起</span></div>
+    ${resources(c,true)}${traffic(c)}${h.note?'<p>'+esc(h.note)+'</p>':''}</section>`;
+  const charts=`<section class="charts"><div class="line"><h3>采样趋势</h3><span>最近 ${h.trend.length} 次</span></div>
+    <div class="trends">${metrics.map(([key,name,color])=>{
+      const pts=h.trend.map(x=>x[key]);
+      return `<div><div class="line"><span>${name}</span><b>${key==='tx'||key==='rx'?rate(h[key]):key==='load'?fmt(h[key]):pct(h[key])}</b></div>
+      ${pts.some(num)?spark(pts,color,30,0,3):'<span class="no-data">暂无数据</span>'}</div>`;
+    }).join('')}</div></section>`;
+  return isTui()?stats+charts+facts:isPaper()?facts+stats+charts:stats+facts+charts;
+}
+function detailHTML(c){
+  const j=isJ(c);
+  const info=`${identity(c)}${presenceInfo(c)}<div class="inspector ${c.kind}">${quota(c,true)}${latency(c,true)}
+    ${j?footer(c):c.tcpOnly?'':infoHTML(c)}</div>`;
+  const note=tunnel()?'<p class="tunnel-note">TCP 经系统隧道建连，不能据此判断远端延迟或可用性。</p>':'';
+  if(data.readOnly)return info+note;
+  return info+note+`<div class="actions">${c.push?'<button id="install">复制安装命令</button>':''}
+   <button class="bad" id="remove">移除监控</button></div>`;
+}
+function openDialog(kind,title,html,refresh=false) {
+  const content=$('#detail'),top=refresh?content.scrollTop:0;
+  const expanded=refresh?$('#raw')?.open:undefined, left=$('.scroll')?.scrollLeft||0;
+  const focus=refresh&&document.activeElement?.id;
+  view=kind;
+  modal.className=kind;
+  $('#edit').hidden=kind!=='details'||data.readOnly||cardFor(selected)?.missing;
+  $('#title').textContent=title;
+  content.innerHTML=html;
+  if(!modal.open) modal.showModal();
+  if(expanded!==undefined&&$('#raw')){$('#raw').open=expanded;$('.scroll').scrollLeft=left;}
+  content.scrollTop=top;
+  if(focus) document.getElementById(focus)?.focus({preventScroll:true});
+}
+function details(id,refresh=false){
+  selected=id;
+  const c=cardFor(id);
+  if(!c)return modal.close();
+  openDialog('details',c.name+' · 详情',detailHTML(c),refresh);
+}
+function historyView(id,refresh=false){
+  if(!refresh)fromDetail=view==='details'&&modal.open;
+  selected=id;
+  const c=cardFor(id);
+  if(!c)return modal.close();
+  openDialog('history',(isJ(c)?'JMS':'VPS')+' · TCP 建连耗时',historyHTML(c),refresh);
+}
+const currentView=()=>{
+  const h=location.hash;
+  if(h==='#settings')return 'settings';
+  if(!data?.readOnly&&h==='#nodes')return 'nodes';
+  if(!data?.readOnly&&h==='#subs')return 'subs';
+  return 'overview';
+};
+const inSettings=()=>currentView()==='settings';
+function navigate(target){
+  if(target==='overview'){
+    if(location.hash)history.replaceState(null,'',location.pathname+location.search);
+    route();
+  }else if(location.hash==='#'+target){
+    route();
+  }else{
+    location.hash=target;
+  }
+}
+function goBack(){
+  if(currentView()!=='overview')modal.close();
+  else if((view==='history'&&fromDetail)||view==='edit'||view==='remove')details(selected);
+  else modal.close();
+}
+function readOnlyHelp(){
+  const host=data.source==='本机 Mac'?'Mac':'主机';
+  const address='http://127.0.0.1'+(location.port?':'+location.port:'')+'/#settings';
+  return `<strong>当前入口仅供查看</strong>
+    <p>此入口不能添加、编辑或移除服务。请在运行面板的${host==='Mac'?' Mac ':host}上打开管理地址。</p>
+    <code>${address}</code><p>此地址仅限该主机使用，请勿在当前设备打开。</p>`;
+}
+function manager(){
+  if(!data||data.readOnly)return;
+  const rows=data.cards.map(c=>{
+    const source=c.missing?'来源失效':isJ(c)?'Just My Socks':c.push?'Linux VPS · 只读探针':c.probe?'Linux VPS · 已接入':'VPS · TCP';
+    const name=esc(c.name);
+    return `<li><div><strong>${name}</strong><small>${source}</small></div>
+      ${c.missing?'':`<button id="edit-${c.id}" data-edit="${c.id}" aria-label="编辑 ${name}">编辑</button>`}
+      <button id="remove-${c.id}" data-remove="${c.id}" aria-label="移除 ${name}">移除</button></li>`;
+  }).join('');
+  $('#manage').innerHTML=rows?`<ul class="services">${rows}</ul>`:'<p>尚未添加服务，选择上方的服务类型即可开始。</p>';
+}
+function renderOverviewSummary(){
+  const box=$('#overviewSummary');
+  if(!box)return;
+  if(!data||!isFlagship()||!data.cards.length){
+    box.hidden=true;
+    return;
+  }
+  const hosts=data.cards.filter(c=>!isJ(c));
+  const online=hosts.filter(c=>statusFor(c)[1]==='online').length;
+  const offline=hosts.filter(c=>statusFor(c)[1].includes('bad')).length;
+  const hostDot=offline?'bad':online?'ok':'warn';
+  const hostSub=offline?`${offline} 台离线或异常`:hosts.length?`${hosts.length} 台主机在线`:`${data.cards.length} 项监控服务`;
+
+  if(data.readOnly){
+    const latestTcp=latest(data)?time(latest(data).at):'待测量';
+    box.innerHTML=`
+      <div class="bento-stat"><span class="bento-stat-label"><span>主机状态</span><span class="sub-dot ${hostDot}"></span></span><strong class="bento-stat-val">${hosts.length?`${online} / ${hosts.length}`:data.cards.length}</strong><span class="bento-stat-sub">${esc(hostSub)}</span></div>
+      <div class="bento-stat"><span class="bento-stat-label"><span>监控服务</span></span><strong class="bento-stat-val">${data.cards.length}</strong><span class="bento-stat-sub">实时遥测面板</span></div>
+      <div class="bento-stat"><span class="bento-stat-label"><span>TCP 探测</span></span><strong class="bento-stat-val">${esc(latestTcp)}</strong><span class="bento-stat-sub">${esc(vantage(data))}</span></div>
+      <div class="bento-stat"><span class="bento-stat-label"><span>访问模式</span><span class="sub-dot ok"></span></span><strong class="bento-stat-val">只读</strong><span class="bento-stat-sub">局域网安全视图</span></div>`;
+    box.hidden=false;
+    return;
+  }
+
+  const profiles=getProfiles();
+  const cur=activeProfile();
+  const s=cur?.stats||subsData?.stats||{};
+  const totalNodes=subsData?(s.totalCount??0):'—';
+  const nodeSub=subsData?`${s.customCount??0} 自建 · ${s.upstreamCount??0} 上游${s.demotedCount?' · '+s.demotedCount+' 沉底':''}`:'加载节点快照…';
+  const subCount=subsData?profiles.length:'—';
+  const compileMs=subsData?`${subsData.compileMs??s.compileMs??0} ms`:'—';
+
+  box.innerHTML=`
+    <div class="bento-stat"><span class="bento-stat-label"><span>在线主机</span><span class="sub-dot ${hostDot}"></span></span><strong class="bento-stat-val">${hosts.length?`${online} / ${hosts.length}`:data.cards.length}</strong><span class="bento-stat-sub">${esc(hostSub)}</span></div>
+    <div class="bento-stat"><span class="bento-stat-label"><span>可用代理节点</span><span class="sub-dot ${subsData&&(s.totalCount||0)>0?'ok':'muted'}"></span></span><strong class="bento-stat-val">${totalNodes}</strong><span class="bento-stat-sub">${esc(nodeSub)}</span></div>
+    <div class="bento-stat"><span class="bento-stat-label"><span>多端订阅</span></span><strong class="bento-stat-val">${subCount}</strong><span class="bento-stat-sub">四类客户端直出</span></div>
+    <div class="bento-stat"><span class="bento-stat-label"><span>快照导出延迟</span><span class="sub-dot ok"></span></span><strong class="bento-stat-val">${esc(compileMs)}</strong><span class="bento-stat-sub">内存预编译直出</span></div>`;
+  box.hidden=false;
+}
+function route(){
+  if(!data)return;
+  const v=currentView(), ro=!!data.readOnly;
+  $('#viewOverview').hidden=v!=='overview';
+  $('#viewNodes').hidden=v!=='nodes'||ro;
+  $('#viewSubs').hidden=v!=='subs'||ro;
+  $('#looks').hidden=v!=='settings';
+  $('#back').hidden=v==='overview';
+  $('#add').hidden=v!=='overview'||ro;
+  $('#empty').hidden=v!=='overview'||!!data.cards.length;
+  $('#subPolicyCard').hidden=ro;
+  document.querySelector('[data-nav="nodes"]').hidden=ro;
+  document.querySelector('[data-nav="subs"]').hidden=ro;
+  for(const btn of document.querySelectorAll('#appNav .nav-item')){
+    const active=btn.dataset.nav===v;
+    if(active)btn.setAttribute('aria-current','page');
+    else btn.removeAttribute('aria-current');
+  }
+  $('#settings').setAttribute('aria-expanded',String(v==='settings'));
+  if(v==='settings')manager();
+  if(!ro&&(v==='nodes'||v==='subs'||v==='settings'||!subsData))loadSubs();
+  if(modal.open)modal.close();
+  if(tplDrawer?.open)tplDrawer.close();
+  window.scrollTo(0,0);
+}
+function removeService(c){
+  if(!data||data.readOnly||!c)return;
+  selected=c.id;
+  revision=data.revision;
+  openDialog('remove','移除监控',`<p>确认停止监控「${esc(c.name)}」并清除这项服务的本地记录？不会修改远端主机或订阅。</p>
+    <p id="notice" role="alert" hidden></p><div class="actions"><button data-cancel>取消</button><button id="confirm" class="danger">确认移除</button></div>`);
+}
+function render(body){
+  const initial=!data, changed=data?.revision!==body.revision;
+  if(!data){
+    let saved=theme;
+    try{saved=localStorage.getItem('monitor-look');}catch{}
+    setTheme(saved);
+  }
+  data=body;
+  $('#loginWrap').hidden=true;
+  $('#dashboard').hidden=false;
+  $('#manageActions').hidden=$('#firstAdd').hidden=$('#manage').hidden=$('#subPolicyCard').hidden=!!data.readOnly;
+  $('#readOnlyNote').hidden=!data.readOnly;
+  $('#readOnlyNote').innerHTML=data.readOnly?readOnlyHelp():'';
+  $('#emptyNote').textContent=data.readOnly?'当前为只读模式，请打开设置查看管理方式。':'添加 Linux VPS 或 Just My Socks 开始监控。';
+  $('#origin').textContent=vantage(data)+' · TCP '+(latest(data)?time(latest(data).at):'待测量')+(data.tcp_stale?' · 已过期':'')+(tunnel()?' · 建连耗时不能代表远端延迟或可用性':'');
+  $('#warning').textContent=data.disconnected?'连接中断 · 当前为 '+stamp(data.now)+' 的过期数据':
+    data.storage_error?'本地缓存写入失败，重启后可能丢失最近样本。':'';
+  $('#warning').hidden=!data.storage_error&&!data.disconnected;
+  document.body.classList.toggle('disconnected',!!data.disconnected);
+  $('#empty').hidden=currentView()!=='overview'||!!data.cards.length;
+  if(initial)route();
+  else if(changed){
+    if(inSettings())manager();
+    if(!data.readOnly)loadSubs();
+  }
+  renderOverviewSummary();
+  for(const el of [...$('#cards').children]) if(!cardFor(el.id)) el.remove();
+  for(const c of data.cards){
+    let el=document.getElementById(c.id);
+    if(!el){
+      el=document.createElement('article');
+      el.id=c.id;
+      el.tabIndex=0;
+      el.setAttribute('role','button');
+      el.setAttribute('aria-haspopup','dialog');
+      $('#cards').append(el);
+    }
+    const [label,state]=statusFor(c);
+    el.setAttribute('aria-label',c.name+' '+label+' 详情');
+    el.className='card '+c.kind+(state.includes('bad')?' alert':'');
+    const focused=el.querySelector('button')===document.activeElement;
+    el.innerHTML=cardHTML(c);
+    if(focused)el.querySelector('button')?.focus({preventScroll:true});
+  }
+  if(modal.open&&view==='details')details(selected,true);
+  else if(modal.open&&view==='history')historyView(selected,true);
+}
+function login(message=''){
+  $('#looks').hidden=true;
+  $('#viewNodes').hidden=true;
+  $('#viewSubs').hidden=true;
+  $('#subPolicyCard').hidden=true;
+  $('#overviewSummary').hidden=true;
+  resetSubsUI();
+  $('#manage').replaceChildren();
+  delete document.documentElement.dataset.theme;
+  if(modal.open)modal.close();
+  if(tplDrawer?.open)tplDrawer.close();
+  data=null;
+  $('#edit').hidden=true;
+  $('#readOnlyNote').replaceChildren();
+  selected=null;
+  $('#origin').textContent='';
+  $('#cards').replaceChildren();
+  $('#detail').replaceChildren();
+  $('#title').replaceChildren();
+  $('#loginWrap').hidden=false;
+  $('#dashboard').hidden=true;
+  $('#error').textContent=message;
+  $('#error').hidden=!message;
+  document.body.classList.remove('disconnected');
+}
+function setTheme(value){
+  theme=styles.includes(value)?value:'glass';
+  document.documentElement.dataset.theme=theme;
+  for(const item of lookItems)item.setAttribute('aria-pressed',String(item.dataset.look===theme));
+}
+function schedule(){
+  clearTimeout(timer);
+  timer=setTimeout(poll,10000);
+}
+async function poll(){
+  if(request||pending)return;
+  const current=generation;
+  const controller=request=new AbortController();
+  const abort=setTimeout(()=>controller.abort(),6000);
+  try{
+    const r=await fetch('/gate/status',{cache:'no-store',signal:controller.signal});
+    if(current!==generation)return;
+    if(r.status===401)return login(data?'登录已过期':'');
+    if(!r.ok)throw Error();
+    const d=await r.json();
+    if(current===generation)render(d);
+  }catch{
+    if(current!==generation)return;
+    if(!data)return login('连接失败，请稍后重试');
+    render({...data,disconnected:true});
+  }finally{
+    clearTimeout(abort);
+    if(current===generation){request=null;if(data)schedule();}
+  }
+}
+async function api(path,body){
+  const options=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+  const r=await fetch('/gate/'+path,{...options,cache:'no-store',signal:AbortSignal.timeout(6000)});
+  if(r.status===401){login('登录已过期'); throw Error('登录已过期');}
+  const result=await r.json();
+  if(!r.ok)throw Error(result.error||'无法保存，请稍后重试');
+  return result;
+}
+function warn(message){
+  if($('#notice')){$('#notice').textContent=message;$('#notice').hidden=false;}
+}
+function settingsHTML(item){
+  const track=item.push;
+  const zone=item.zone||'Asia/Shanghai';
+  const direction=item.direction||'both';
+  const mode=item.unlimited?'unlimited':item.limit?'limit':track?'unknown':'unlimited';
+  return `<details class="options" ${view==='edit'?'open':''}><summary>${item.mode==='bill'?'到期日期':track?'流量套餐、重置与延迟':'流量套餐与重置'}${view==='add'?'（选填）':''}</summary><div class="pairs">
+    ${Object.hasOwn(item,'limit')?`<label>流量套餐<select name="mode" id="mode">
+      ${track?'<option value="unknown">暂不设额度</option>':''}
+      <option value="unlimited" ${mode==='unlimited'?'selected':''}>不限流量</option>
+      <option value="limit" ${mode==='limit'?'selected':''}>限量套餐</option></select></label>
+      <label id="allowance" ${mode==='limit'?'':'hidden'}>额度（GiB）<input name="limit" type="number" min="1" max="4000000" value="${item.limit||''}"></label>
+      <label>每月重置日<input name="day" type="number" min="1" max="28" value="${item.day||1}"></label>`:''}
+    ${track?`<label>流量统计<select name="direction">${[['both','双向合计'],['tx','仅出站'],['rx','仅入站']].map(([v,t])=>`<option value="${v}" ${direction===v?'selected':''}>${t}</option>`).join('')}</select></label>
+      <label>时区<input name="zone" list="zones" value="${esc(zone)}"></label><datalist id="zones"><option>Asia/Shanghai</option><option>UTC</option><option>America/Los_Angeles</option></datalist>
+      <label>TCP 延迟端口<input name="port" type="number" min="1" max="65535" placeholder="留空关闭测量" value="${item.port||''}"></label>`:''}
+    <label>到期日期<input type="date" name="expires" value="${esc(item.expires)}"></label>
+  </div>${track?'<p>延迟目标为探针上报的公网 IPv4。填写端口后，每分钟测量一次。</p>':''}</details>`;
+}
+let choices=[];
+function subscriptionFields(item,editing,importing){
+  const basic=`<label>每月重置日（洛杉矶时间）<input type="number" name="day" required min="1" max="28" value="${item.day||13}"></label>`;
+  if(importing)return basic+'<p>用量、额度和节点从已选来源读取。</p>';
+  const secret=(key,label,hint,max)=>`<label>${label}<input name="${key}" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="${max}" data-1p-ignore data-bwignore placeholder="${editing?'留空保留原值':hint}" ${editing?'':'required'}></label>`;
+  const inputs=`<p>额度和用量从官方接口获取。仅填写已获授权的节点，保存后不显示原值。</p>
+    ${secret('counter','官方流量计数链接','HTTPS 计数链接，非订阅链接',768)}
+    <div class="pairs">${nodeNames.map(n=>secret(n.toLowerCase(),n,'IPv4:端口',21)).join('')}</div>`;
+  return basic+(editing?`<details class="options"><summary>更换计数链接或节点</summary>${inputs}</details>`:inputs);
+}
+function fields(kind,edit=null){
+  const sources=choices.filter(c=>c.kind===kind);
+  const direct=kind==='vps'?'安装只读探针':'填写官方计数链接和六节点';
+  const select=!edit&&(sources.length||kind==='vps')?`<label>接入方式<select id="source">
+    <option value="">${direct}</option>${kind==='vps'?'<option value="tcp">仅测 TCP 延迟</option>':''}${sources.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>`:'';
+  $('#fields').innerHTML=select+`<label>服务名称<input id="serviceName" name="name" maxlength="24" required placeholder="${kind==='vps'?'例如 生产主机':'例如 我的订阅'}" autocomplete="off"></label><div id="optional"></div>`;
+  function sync(){
+    const source=sources.find(s=>s.id===$('#source')?.value);
+    const item=edit||source||{push:true,limit:0};
+    if(item.name)$('#serviceName').value=item.name;
+    if(item.tcpOnly||$('#source')?.value==='tcp'){
+      $('#optional').innerHTML=`<label>授权目标（公网 IPv4:端口）<input type="password" name="tcp" maxlength="21" autocomplete="off" placeholder="${edit?'留空保留原目标':'IPv4:端口'}" ${edit?'':'required'}></label>
+        <p>每分钟只测一次建连。资源和流量需要安装只读探针。</p>`;
+      return;
+    }
+    const hint=item.push?(edit?'接入方式为只读探针。需要重新安装时，从服务详情复制安装命令。':'添加后在目标 Linux 主机执行安装命令。首次上报后，卡片由「待接入」变为「在线」。'+(data.localOnly?' 当前仅限本机，远端安装前须配置可达的 HTTPS 上报地址。':'')):'';
+    $('#optional').innerHTML=kind==='vps'?(hint?`<p>${hint}</p>`:'')+settingsHTML(item):subscriptionFields(item,!!edit,!!source);
+    const mode=$('#mode');
+    if(mode){
+      mode.onchange=()=>{
+        const inactive=mode.value!=='limit';
+        $('#allowance').hidden=inactive;
+        $('#allowance input').disabled=inactive;
+      };
+      mode.onchange();
+    }
+  }
+  if($('#source'))$('#source').onchange=sync;
+  sync();
+  $('#serviceName').focus();
+}
+async function editor(item,initialKind='vps'){
+  if(!data||data.readOnly||pending)return;
+  if(item)selected=item.id;
+  const kind=item?.kind||initialKind;
+  revision=data.revision;
+  choices=[];
+  openDialog(item?'edit':'add',item?'编辑服务':'添加服务',`<form id="serviceForm" autocomplete="off">
+    ${item?'':'<div class="switch"><button type="button" data-kind="vps" aria-pressed="true">Linux VPS</button><button type="button" data-kind="jms" aria-pressed="false">Just My Socks</button></div>'}
+    <div id="fields"></div><p id="notice" role="alert" hidden></p>
+    <div class="actions"><button type="button" data-cancel>取消</button><button id="save" class="primary">${item?'保存':'添加服务'}</button></div>
+    </form>`);
+  const form=$('#serviceForm');
+  form.dataset.kind=kind;
+  for(const button of form.querySelectorAll('[data-kind]'))button.setAttribute('aria-pressed',String(button.dataset.kind===kind));
+  fields(kind,item);
+  if(item)return;
+  try{
+    const r=await api('sources');
+    if(!modal.open||form!==$('#serviceForm'))return;
+    choices=r.sources;
+    if(choices.length&&!form.dataset.dirty)fields(form.dataset.kind);
+    if(r.invalid)warn('有接入文件未通过校验，请核对服务端配置。');
+  }catch(e){warn(e.message);}
+}
+async function change(payload){
+  if(pending||!data||data.readOnly)return;
+  const gen=++generation;
+  pending=true;request?.abort();request=null;
+  try{
+    const d=await api('services',{...payload,revision});
+    if(gen!==generation||!data)return;
+    const active=modal.open&&view===payload.action;
+    render(d);selected=d.changed;
+    if(!active)return;
+    if(payload.action==='add'&&payload.push)installDialog();
+    else if(inSettings())modal.close();
+    else if(payload.action==='remove')modal.close();
+    else if(payload.action==='edit')details(selected);
+    else modal.close();
+  }catch(e){warn(e.message);}
+  finally{pending=false;if(data)schedule();}
+}
+function submitService(e){
+  e.preventDefault();
+  if(e.target.id==='subForm')return submitSubForm(e);
+  if(!data||data.readOnly||pending)return;
+  const f=e.target, kind=f.dataset.kind;
+  const fd=new FormData(f);
+  const id=view==='edit'?selected:fd.has('tcp')?'':$('#source')?.value||'';
+  const push=view==='edit'?cardFor(id)?.push:!id&&!fd.has('tcp')&&kind==='vps';
+  const payload={action:view,id,name:fd.get('name'),kind};
+  if(kind==='vps'){
+    if(fd.get('tcp')?.trim())payload.connection={tcp:fd.get('tcp').trim()};
+    payload.expires=fd.get('expires')||'';
+    if(fd.has('mode')){
+      if(fd.get('mode')==='limit'&&!Number(fd.get('limit')))return warn('请填写套餐额度');
+      payload.limit=fd.get('mode')==='limit'?Number(fd.get('limit')):0;
+      payload.day=Number(fd.get('day'));
+    }
+    if(push)Object.assign(payload,{push:true,unlimited:fd.get('mode')==='unlimited',
+      zone:fd.get('zone'),direction:fd.get('direction'),port:Number(fd.get('port'))});
+  }else{
+    payload.day=Number(fd.get('day'));
+    const connection={};
+    for(const key of ['counter',...nodeNames.map(n=>n.toLowerCase())]){
+      const value=fd.get(key)?.trim();
+      if(value)connection[key]=value;
+    }
+    if(!id||Object.keys(connection).length)payload.connection=connection;
+  }
+  change(payload);
+}
+function installDialog(){
+  openDialog('install','安装只读探针',`<p>${esc(cardFor(selected).name)} 已添加。在这台 Linux 主机上执行一次安装命令，首次上报后卡片会自动更新。</p>
+    ${data.localOnly?'<p class="bad">当前接收地址仅限本机。远端安装前请按部署说明设置可达的 HTTPS 上报地址（MONITOR_INGEST_URL），重启面板后再从详情复制命令。</p>':''}
+    <p>首份上报后显示「在线」和采样时间，第二份样本到达后开始计算速率。</p>
+    <p>一次性命令 10 分钟内有效，请勿分享。</p>
+    <p id="notice" role="status" hidden></p>
+    <div class="actions"><button data-done>完成</button><button id="copy" class="primary">复制安装命令</button></div>`);
+}
+async function copyCommand(){
+  const button=$('#copy');
+  button.disabled=true;
+  try{
+    const {command}=await api('install',{id:selected});
+    if(!command || !navigator.clipboard)throw Error();
+    await navigator.clipboard.writeText(command);
+    button.textContent='已复制';
+  }catch{warn('未能复制，请允许浏览器写入剪贴板后重试。');}
+  finally{button.disabled=false;}
+}
+$('#lan-note').hidden=location.protocol!=='http:'||['localhost','127.0.0.1'].includes(location.hostname);
+$('#login').onsubmit=async e=>{
+  e.preventDefault();
+  const button=$('#login button');
+  if(button.disabled)return;
+  button.disabled=true;$('#error').hidden=true;
+  try{
+    const response=await fetch('/gate/login',{method:'POST',body:$('#password').value,signal:AbortSignal.timeout(6000)});
+    $('#password').value='';
+    if(!response.ok)return login(response.status===429?'尝试过多，请稍后再试':response.status===401?'密码错误':'登录失败');
+    await poll();
+  }catch{login('连接失败，请稍后重试');}
+  finally{button.disabled=false;}
+};
+$('#logout').innerHTML=icon('logout');
+$('#logout').onclick=async()=>{
+  generation++;clearTimeout(timer);request?.abort();request=null;
+  login();
+  try{
+    const result=await fetch('/gate/logout',{method:'POST',signal:AbortSignal.timeout(6000)});
+    if(!result.ok)throw Error();
+  }catch{login('连接失败，登录可能仍有效，请在恢复后重新退出');}
+};
+const settings=$('#settings'), looks=$('#looks');
+const lookItems=[...looks.querySelectorAll('[data-look]')];
+$('#appNav').onclick=e=>{
+  const btn=e.target.closest('.nav-item[data-nav]');
+  if(!btn||!data)return;
+  navigate(btn.dataset.nav);
+};
+function dashboard(){
+  navigate('overview');
+  settings.focus({preventScroll:true});
+}
+$('#back').onclick=dashboard;
+window.addEventListener('hashchange',route);
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&data&&currentView()!=='overview'&&!modal.open&&!tplDrawer?.open)dashboard();
+});
+for(const item of lookItems)item.onclick=()=>{
+  if(!data)return;
+  setTheme(item.dataset.look);
+  try{localStorage.setItem('monitor-look',theme);}catch{}
+  dashboard();
+  render(data);
+};
+$('#close').onclick=goBack;
+$('#manageAdd').onclick=()=>editor();
+$('#manageJms').onclick=()=>editor(null,'jms');
+$('#manage').onclick=e=>{
+  const b=e.target.closest('button');
+  if(b?.dataset.edit)editor(cardFor(b.dataset.edit));
+  else if(b?.dataset.remove)removeService(cardFor(b.dataset.remove));
+};
+$('#edit').onclick=()=>editor(cardFor(selected));
+$('#add').onclick=$('#firstAdd').onclick=()=>editor();
+$('#cards').onclick=e=>{
+  const button=e.target.closest('[data-history]'),card=e.target.closest('article');
+  if(button)historyView(button.dataset.history);
+  else if(card)details(card.id);
+};
+$('#cards').onkeydown=e=>{
+  if(e.target.matches('article')&&['Enter',' '].includes(e.key)){e.preventDefault();details(e.target.id);}
+};
+$('#detail').onsubmit=submitService;
+$('#detail').oninput=e=>{if(e.target.form){e.target.form.dataset.dirty='true';$('#notice').hidden=true;}};
+$('#detail').onclick=e=>{
+  const b=e.target.closest('button');
+  if(!b)return;
+  if(b.dataset.history)historyView(b.dataset.history);
+  else if(b.hasAttribute('data-cancel'))goBack();
+  else if(b.hasAttribute('data-done'))modal.close();
+  else if(b.dataset.kind){
+    $('#serviceForm').dataset.kind=b.dataset.kind;
+    document.querySelectorAll('.switch button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+    $('#notice').hidden=true;
+    fields(b.dataset.kind);
+  }else if(b.id==='install')installDialog();
+  else if(b.id==='copy')copyCommand();
+  else if(b.id==='remove')removeService(cardFor(selected));
+  else if(b.id==='confirm')change({action:'remove',id:selected,confirm:true});
+  else if(b.id==='subConfirmAction')runSubConfirm();
+  else if(b.id==='subUriParseBtn')parseUriIntoForm();
+  else if(b.id==='subModalDelete'){
+    const mode=b.dataset.delMode,id=b.dataset.delId;
+    if(mode==='node'){
+      const n=subsData?.nodes.find(x=>x.id===id);
+      if(n)openSubConfirm('删除自建节点',`确认删除节点「${esc(n.name)}」？将立即从导出订阅中移除。`,'确认删除',async()=>{
+        subsData=await subApi('nodes',{action:'remove',id:n.id,confirm:true});
+        renderSubs();toast('节点已删除');
+      });
+    }else if(mode==='up'){
+      const u=subsData?.upstreams.find(x=>x.id===id);
+      if(u)openSubConfirm('删除上游订阅',`确认删除上游订阅「${esc(u.name)}」及其缓存节点？`,'确认删除',async()=>{
+        subsData=await subApi('upstreams',{action:'remove',id:u.id,confirm:true});
+        renderSubs();toast('上游订阅已删除');
+      });
+    }else if(mode==='profile'){
+      const p=(subsData?.subscriptions||[]).find(x=>x.id===id);
+      if(p)openSubConfirm('删除订阅配置',`确认删除订阅「${esc(p.name)}」？该订阅的导出链接将立即失效，不影响其他订阅。`,'确认删除',async()=>{
+        subsData=await subApi('profiles',{action:'remove',id:p.id,confirm:true});
+        if(activeSubId===p.id)activeSubId=null;
+        tplDirty=false;renderSubs();toast('订阅配置已删除');
+      });
+    }
+  }
+  else if(b.dataset.segKey){
+    const key=b.dataset.segKey,val=b.dataset.segVal;
+    const f=$('#subForm');
+    if(!f)return;
+    f.querySelectorAll(`[data-seg-key="${key}"]`).forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+    const hiddenInput=f.querySelector(`input[name="${key}"]`);
+    if(hiddenInput)hiddenInput.value=val;
+    syncProfileModalSections();
+  }
+  else if(b.dataset.miniMove){
+    const row=b.closest('.sub-order-mini-row');
+    const list=row?.parentElement;
+    if(!row||!list)return;
+    if(b.dataset.miniMove==='up'&&row.previousElementSibling)list.insertBefore(row,row.previousElementSibling);
+    else if(b.dataset.miniMove==='down'&&row.nextElementSibling)list.insertBefore(row.nextElementSibling,row);
+    refreshMiniOrderNumbers();
+  }
+};
+modal.oncancel=e=>{e.preventDefault();goBack();};
+modal.onclose=()=>{if(!modal.open){$('#detail').replaceChildren();selected=null;view='';}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&data)poll();});
+
+/* ==========================================================================
+   Subscription & Node Management UI
+   ========================================================================== */
+let subsData=null,activeSubId=null,subBusy=false,tplTimer=null,toastTimer=null,tplDirty=false;
+let subConfirmFn=null,dragNodeId=null;
+const SS_CIPHERS=['aes-256-gcm','aes-128-gcm','chacha20-ietf-poly1305','2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm','2022-blake3-chacha20-poly1305','aes-192-gcm','xchacha20-ietf-poly1305'];
+const POLICY_LABELS={inherit:'跟随全局',demote:'异常沉底',keep:'保持顺序',exclude:'异常排除'};
+const POLICY_SHORT={demote:'沉底',keep:'保持',exclude:'排除'};
+const PROTO_LABELS={vless:'VLESS',hysteria2:'Hysteria2',ss:'SS'};
+const CLIENT_META=[
+  ['shadowrocket','Shadowrocket / V2Ray','Base64 URI'],
+  ['clash','Clash / Mihomo','Mihomo YAML'],
+  ['surge','Surge','.conf 配置'],
+  ['singbox','Sing-box','1.11+ JSON'],
+];
+
+function getProfiles(){
+  if(!subsData)return [];
+  if(Array.isArray(subsData.subscriptions)&&subsData.subscriptions.length)return subsData.subscriptions;
+  return [{
+    id:'default',name:'我的VPS',enabled:true,tokenMask:subsData.tokenMask||'••••••••••••',
+    tokenRotatedAt:subsData.tokenRotatedAt,scope:'all',nodeIds:[],upstreamIds:[],
+    autoIncludeNew:true,orderMode:'global',customOrder:[],policy:subsData.policy||'demote',
+    useGlobalTemplate:true,template:'',preview:subsData.preview||[],stats:subsData.stats||{},
+  }];
+}
+
+function activeProfile(){
+  const list=getProfiles();
+  if(!list.length)return null;
+  const found=list.find(x=>x.id===activeSubId);
+  if(found)return found;
+  activeSubId=list[0].id;
+  return list[0];
+}
+
+function toast(msg){
+  const el=$('#toast');
+  if(!el)return;
+  el.textContent=msg;
+  el.hidden=false;
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{el.hidden=true;},2600);
+}
+
+function resetSubsUI(){
+  subsData=null;activeSubId=null;tplDirty=false;subConfirmFn=null;dragNodeId=null;
+  clearTimeout(tplTimer);
+  if($('#subNodesList'))$('#subNodesList').replaceChildren();
+  if($('#subUpstreamsList'))$('#subUpstreamsList').replaceChildren();
+  if($('#subProfileBar'))$('#subProfileBar').replaceChildren();
+  if($('#subExportBox'))$('#subExportBox').replaceChildren();
+  if($('#subPreviewBox'))$('#subPreviewBox').replaceChildren();
+  if($('#subTemplateInput'))$('#subTemplateInput').value='';
+  if($('#subBanner'))$('#subBanner').hidden=true;
+  if($('#subBannerNodes'))$('#subBannerNodes').hidden=true;
+  if($('#navBadgeNodes'))$('#navBadgeNodes').textContent='0';
+  if($('#navBadgeSubs'))$('#navBadgeSubs').textContent='0';
+}
+
+function setSubBanner(msg='',isError=false){
+  for(const id of ['#subBanner','#subBannerNodes']){
+    const el=$(id);
+    if(!el)continue;
+    el.textContent=msg;
+    el.className='sub-banner'+(isError?' error':'');
+    el.hidden=!msg;
+  }
+}
+
+async function subApi(path,body){
+  const opts=body!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+  const r=await fetch('/gate/subs'+(path?'/'+path:''),{...opts,cache:'no-store',signal:AbortSignal.timeout(20000)});
+  if(r.status===401){login('登录已过期');throw Error('登录已过期');}
+  const json=await r.json();
+  if(!r.ok)throw Error(json.error||'操作失败，请稍后重试');
+  return json;
+}
+
+async function loadSubs(){
+  if(!data||data.readOnly)return;
+  try{
+    const res=await subApi('');
+    if(!data||data.readOnly)return;
+    subsData=res;
+    setSubBanner('');
+    renderSubs();
+  }catch(e){
+    if(data&&!data.readOnly)setSubBanner('节点与订阅模块暂未就绪：'+e.message,true);
+  }
+}
+
+const CHEV_UP='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>';
+const CHEV_DN='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
+
+function protoSubtitle(n){
+  if(n.protocol==='vless'){
+    const parts=['VLESS'];
+    if(n.security==='reality')parts.push('Reality');
+    else if(n.security==='tls')parts.push('TLS');
+    if(n.flow)parts.push(n.flow.replace('xtls-rprx-',''));
+    return parts.join(' · ');
+  }
+  if(n.protocol==='hysteria2'){
+    const parts=['Hysteria2'];
+    if(n.obfs)parts.push(n.obfs);
+    if(n.skipCertVerify)parts.push('跳过校验');
+    return parts.join(' · ');
+  }
+  return n.cipher?`SS · ${n.cipher}`:'SS';
+}
+
+function vpsStatusInline(node,previewItem){
+  const act=node.enabled&&previewItem?previewItem.action:'normal';
+  if(!node.vpsId)return '<span class="sub-status"><span class="sub-dot"></span>独立节点</span>';
+  const name=node.vpsName||node.vpsId;
+  let dot='muted',cls='',txt='';
+  if(node.vpsStatus==='online'){
+    if(node.quotaExhausted){dot='bad';cls='bad';txt=`${name} 流量耗尽`;}
+    else{dot='ok';cls='ok';txt=`${name} 在线`;}
+  }else if(node.vpsStatus==='offline'){
+    dot='bad';cls='bad';txt=`${name} 离线`;
+  }else if(node.vpsStatus==='pending'){
+    dot='warn';cls='warn';txt=`${name} 待接入`;
+  }else{
+    dot='warn';cls='';txt=`${name} 状态未知`;
+  }
+  if(act==='demoted')txt+=' · 已沉底';
+  else if(act==='excluded')txt+=' · 已排除';
+  else if(act==='fallback')txt+=' · 兜底保留';
+  return `<span class="sub-status ${cls}"><span class="sub-dot ${dot}"></span>${esc(txt)}</span>`;
+}
+
+function previewStatusHTML(action,reason){
+  if(action==='demoted')return `<span class="sub-status warn"><span class="sub-dot warn"></span>已沉底</span>`;
+  if(action==='excluded')return `<span class="sub-status bad"><span class="sub-dot bad"></span>已排除</span>`;
+  if(action==='fallback')return `<span class="sub-status warn"><span class="sub-dot warn"></span>兜底保留</span>`;
+  if(action==='kept')return `<span class="sub-status"><span class="sub-dot warn"></span>${esc(reason||'保持顺序')}</span>`;
+  const shortLabel=reason==='上游缓存节点'?'上游缓存':reason==='监控在线'?'在线':reason==='独立节点'?'独立':'正常';
+  const dot=reason==='监控在线'||reason==='上游缓存节点'?'ok':'muted';
+  return `<span class="sub-status"><span class="sub-dot ${dot}"></span>${esc(shortLabel)}</span>`;
+}
+
+function renderSubs(){
+  if(!subsData)return;
+  const profiles=getProfiles();
+  const cur=activeProfile();
+  const s=cur?.stats||subsData.stats||{};
+  const pol=cur?.policy||subsData.policy||'demote';
+  for(const btn of document.querySelectorAll('#subGlobalPolicy [data-policy]')){
+    btn.setAttribute('aria-checked',String(btn.dataset.policy===pol));
+  }
+  const nodeCnt=subsData.nodes.length;
+  const upCnt=subsData.upstreams.length;
+  const upNodes=subsData.upstreams.reduce((acc,u)=>acc+(u.enabled?(u.nodeCount||0):0),0);
+  if($('#subCountNodes'))$('#subCountNodes').textContent=String(nodeCnt);
+  if($('#subCountUpstreams'))$('#subCountUpstreams').textContent=String(upCnt);
+  if($('#navBadgeNodes'))$('#navBadgeNodes').textContent=String(nodeCnt+upNodes);
+  if($('#navBadgeSubs'))$('#navBadgeSubs').textContent=String(profiles.length);
+
+  const compileMs=subsData.compileMs??s.compileMs??0;
+  const nodeTelemetry=[
+    `<span><strong>${nodeCnt}</strong> 自建节点</span>`,
+    `<span><strong>${upCnt}</strong> 上游源（${upNodes} 缓存）</span>`,
+    s.demotedCount?`<span class="warn-txt">${s.demotedCount} 沉底</span>`:'',
+    s.excludedCount?`<span class="warn-txt">${s.excludedCount} 排除</span>`:'',
+  ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
+  if($('#nodesTelemetry'))$('#nodesTelemetry').innerHTML=nodeTelemetry;
+
+  const subTelemetry=[
+    `<span><strong>${profiles.length}</strong> 个订阅</span>`,
+    `<span><strong>${s.totalCount??0}</strong> 可用节点</span>`,
+    s.demotedCount?`<span class="warn-txt">${s.demotedCount} 沉底</span>`:'',
+    s.excludedCount?`<span class="warn-txt">${s.excludedCount} 排除</span>`:'',
+    `<span>快照 ${compileMs} ms</span>`,
+  ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
+  if($('#subsTelemetry'))$('#subsTelemetry').innerHTML=subTelemetry;
+  if($('#subSettingsSummary'))$('#subSettingsSummary').innerHTML=subTelemetry;
+
+  if(s.fallbackActive){
+    setSubBanner('防空兜底已激活：'+(s.fallbackReason||'已保留原节点列表'),false);
+  }else{
+    setSubBanner('');
+  }
+
+  renderSubNodes();
+  renderSubUpstreams();
+  renderSubExport();
+  renderOverviewSummary();
+}
+
+function renderSubNodes(){
+  const list=$('#subNodesList');
+  const nodes=subsData.nodes||[];
+  const previewById=new Map((subsData.preview||[]).filter(p=>p.id).map(p=>[p.id,p]));
+  if(!nodes.length){
+    list.innerHTML=`<div class="sub-empty">
+      <strong>尚未添加自建节点</strong>
+      <p>支持 VLESS（TLS / Vision / Reality）、Hysteria2 与 Shadowsocks，自动与监控状态联动。</p>
+      <div class="sub-empty-actions">
+        <button type="button" class="sub-btn-primary" data-sub-empty-add>添加首个节点</button>
+        <button type="button" class="sub-btn-ghost" data-sub-empty-import>粘贴链接导入</button>
+      </div></div>`;
+    return;
+  }
+  list.innerHTML=`<div class="sub-rows">${nodes.map((n,idx)=>{
+    const p=previewById.get(n.id);
+    const numStr=String(idx+1).padStart(2,'0');
+    const sniDiff=n.sni&&n.sni!==n.server;
+    const hostPort=(n.server.includes(':')?`[${n.server}]`:n.server)+':'+n.port;
+    const polNote=n.policy&&n.policy!=='inherit'?`<span class="sub-meta-sep">·</span><span class="sub-muted-tag">${esc(POLICY_LABELS[n.policy]||n.policy)}</span>`:'';
+    const metaParts=[
+      `<span class="sub-mono">${esc(hostPort)}</span>`,
+      n.sni?`<span class="sub-sni-text">SNI ${esc(n.sni)}${sniDiff?'<em>独立</em>':''}</span>`:'',
+      vpsStatusInline(n,p),
+    ].filter(Boolean).join('<span class="sub-meta-sep" aria-hidden="true">·</span>');
+
+    return `<div class="sub-row${n.enabled?'':' disabled'}" draggable="true" data-node-id="${esc(n.id)}">
+      <div class="sub-rank">
+        <span class="sub-drag-handle" title="拖拽调整顺序" aria-hidden="true">⋮⋮</span>
+        <span class="sub-index">${numStr}</span>
+      </div>
+      <div class="sub-row-head">
+        <span class="sub-node-name">${esc(n.name)}</span>
+        <span class="sub-proto-sub">${esc(protoSubtitle(n))}</span>
+        ${n.enabled?'':'<span class="sub-muted-tag">已停用</span>'}
+      </div>
+      <div class="sub-row-meta">${metaParts}${polNote}</div>
+      <div class="sub-row-toggle">
+        <button type="button" class="sub-toggle" role="switch" aria-checked="${n.enabled?'true':'false'}" aria-label="${n.enabled?'停用':'启用'} ${esc(n.name)}" data-node-toggle="${esc(n.id)}"></button>
+      </div>
+      <div class="sub-row-actions">
+        <span class="sub-order-btns">
+          <button type="button" class="sub-icon-btn" data-node-move="up" data-id="${esc(n.id)}" ${idx===0?'disabled':''} aria-label="上移 ${esc(n.name)}">${CHEV_UP}</button>
+          <button type="button" class="sub-icon-btn" data-node-move="down" data-id="${esc(n.id)}" ${idx===nodes.length-1?'disabled':''} aria-label="下移 ${esc(n.name)}">${CHEV_DN}</button>
+        </span>
+        <button type="button" class="sub-edit-btn" data-node-edit="${esc(n.id)}" aria-label="编辑 ${esc(n.name)}">编辑 <span class="chev" aria-hidden="true">›</span></button>
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderSubUpstreams(){
+  const list=$('#subUpstreamsList');
+  const ups=subsData.upstreams||[];
+  if(!ups.length){
+    list.innerHTML=`<div class="sub-empty">
+      <strong>尚未配置上游订阅源</strong>
+      <p>可添加如 Just My Socks 等上游订阅地址，支持自动定时拉取与失败缓存兜底。</p>
+      <div class="sub-empty-actions">
+        <button type="button" class="sub-btn-primary" data-sub-empty-up>添加上游订阅</button>
+      </div></div>`;
+    return;
+  }
+  list.innerHTML=`<div class="sub-rows">${ups.map(u=>{
+    const intervalText=u.intervalMinutes>0?`每 ${u.intervalMinutes} 分钟`:'手动同步';
+    const lastOk=u.lastSuccessAt?`上次成功 ${stamp(u.lastSuccessAt)}`:'尚未同步';
+    const dot=u.lastError?'warn':u.nodeCount?'ok':'muted';
+    const cleanErr=u.lastError?u.lastError.replace(/[，,]?已保留上次缓存$/,''):'';
+    const alertHtml=u.lastError?`<div class="sub-callout">${esc(cleanErr||u.lastError)}${u.usingCache?` · 已保留上一版 ${u.nodeCount} 个有效缓存节点，导出不受影响`:''}</div>`:'';
+    return `<div class="sub-up-row${u.enabled?'':' disabled'}" data-up-id="${esc(u.id)}">
+      <div class="sub-up-head">
+        <div class="sub-up-title">
+          <strong>${esc(u.name)}</strong>
+          <span class="sub-status"><span class="sub-dot ${dot}"></span>${u.nodeCount} 节点 · ${intervalText}</span>
+          ${u.enabled?'':'<span class="sub-muted-tag">已停用</span>'}
+        </div>
+        <button type="button" class="sub-toggle" role="switch" aria-checked="${u.enabled?'true':'false'}" aria-label="${u.enabled?'停用':'启用'} ${esc(u.name)}" data-up-toggle="${esc(u.id)}"></button>
+      </div>
+      <div class="sub-up-foot">
+        <div class="sub-row-meta">
+          <span class="sub-mono">${esc(u.urlMask)}</span>
+          <span class="sub-meta-sep" aria-hidden="true">·</span>
+          <span>${lastOk}</span>
+        </div>
+        <div class="sub-up-ops">
+          <button type="button" class="sub-edit-btn" data-up-sync="${esc(u.id)}">立即同步</button>
+          <button type="button" class="sub-edit-btn" data-up-edit="${esc(u.id)}">编辑 <span class="chev" aria-hidden="true">›</span></button>
+        </div>
+      </div>
+      ${alertHtml}
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderSubExport(){
+  const origin=location.origin;
+  const profiles=getProfiles();
+  const cur=activeProfile();
+  if(!cur)return;
+
+  $('#subProfileBar').innerHTML=`<div class="sub-profile-list" role="tablist" aria-label="订阅配置切换">${profiles.map(p=>{
+    const sel=p.id===cur.id;
+    const dot=p.enabled?'ok':'muted';
+    return `<button type="button" role="tab" class="sub-profile-chip${p.enabled?'':' off'}" data-prof-select="${esc(p.id)}" aria-selected="${sel?'true':'false'}">
+      <span class="sub-dot ${dot}"></span><span>${esc(p.name)}</span><span class="chip-cnt">${p.stats?.totalCount??0}</span></button>`;
+  }).join('')}</div>`;
+
+  const mask=cur.tokenMask||'••••••••••••';
+  const rotated=cur.tokenRotatedAt?stamp(cur.tokenRotatedAt):'—';
+  const scopeText=cur.scope==='all'?'全部节点':`已选 ${cur.nodeIds.length} 节点 / ${cur.upstreamIds.length} 上游`;
+  const orderText=cur.orderMode==='custom'?'独立排序':'全局排序';
+  const polText=POLICY_SHORT[cur.policy]||'沉底';
+  const tplText=cur.useGlobalTemplate?'全局模板':'专属模板';
+
+  $('#subExportBox').innerHTML=`<div class="sub-block">
+    <div class="sub-block-head">
+      <div>
+        <h3>${esc(cur.name)}</h3>
+        <p class="sub-muted">${scopeText} · ${orderText} · 异常${polText} · ${tplText}</p>
+      </div>
+      <div class="sub-profile-ops">
+        <button type="button" class="sub-toggle" role="switch" aria-checked="${cur.enabled?'true':'false'}" aria-label="${cur.enabled?'停用':'启用'} ${esc(cur.name)}" data-prof-toggle="${esc(cur.id)}"></button>
+        <button type="button" class="sub-edit-btn" data-prof-edit="${esc(cur.id)}">编辑 <span class="chev" aria-hidden="true">›</span></button>
+      </div>
+    </div>
+    ${cur.enabled?'':'<div class="sub-callout">该订阅已停用，客户端拉取将返回 403；重新开启后立即恢复导出。</div>'}
+    <div class="sub-export-list">${CLIENT_META.map(([key,title,desc])=>`<div class="sub-export-item">
+      <div class="sub-export-label"><strong>${esc(title)}</strong><small>${esc(desc)}</small></div>
+      <div class="sub-copybar">
+        <span class="sub-url-masked" title="点击右侧按钮复制完整订阅链接">${esc(origin)}/sub/${esc(mask)}?client=${esc(key)}</span>
+        <button type="button" class="sub-copy-btn" data-copy-sub="${esc(key)}" data-sub-id="${esc(cur.id)}">复制</button>
+      </div>
+    </div>`).join('')}</div>
+    <div class="sub-token-bar">
+      <span>Token · ${rotated}</span>
+      <div class="sub-token-actions">
+        <button type="button" data-open-tpl class="sub-btn-text">YAML 模板</button>
+        <button type="button" id="subRotateToken" data-sub-id="${esc(cur.id)}" class="sub-btn-text danger">刷新 Token</button>
+      </div>
+    </div>
+  </div>`;
+
+  const preview=cur.preview||[];
+  const rows=preview.map(p=>{
+    const surgeHint=!p.surgeSupported?' · Surge 跳过':p.surgeNote?` · ${p.surgeNote}`:'';
+    return `<div class="sub-preview-row ${esc(p.action)}">
+      <span class="sub-index">${p.order?String(p.order).padStart(2,'0'):'—'}</span>
+      <span class="sub-preview-name" title="${esc(p.exportedName||p.name)}">${esc(p.exportedName||p.name)}</span>
+      <span class="sub-preview-src">${esc(p.sourceLabel)} · ${PROTO_LABELS[p.protocol]||esc(p.protocol)}${esc(surgeHint)}</span>
+      <span class="sub-preview-act">${previewStatusHTML(p.action,p.reason)}</span>
+    </div>`;
+  }).join('');
+
+  const surgeSkipped=cur.stats?.surgeSkippedCount||0;
+  $('#subPreviewBox').innerHTML=`<div class="sub-block">
+    <div class="sub-block-head">
+      <div><h3>导出顺序 · ${esc(cur.name)}</h3></div>
+      <span class="sub-status"><strong>${cur.stats?.totalCount??0}</strong> 节点</span>
+    </div>
+    ${rows?`<div class="sub-preview-list">${rows}</div>`:'<p class="sub-muted">当前订阅暂无可导出节点，请检查节点范围或同步上游订阅。</p>'}
+    ${surgeSkipped?`<div class="sub-compat-note">Surge 已自动跳过 ${surgeSkipped} 个不兼容节点，其余三类格式完整包含。</div>`:''}
+  </div>`;
+
+  syncTplDrawerContent();
+}
+
+function syncTplDrawerContent(){
+  const cur=activeProfile();
+  if(!cur||!subsData)return;
+  const tplInput=$('#subTemplateInput');
+  const tplTitle=$('#tplDrawerTitle');
+  const tplReset=$('#subTplReset');
+  if(tplTitle)tplTitle.textContent=cur.useGlobalTemplate?'Clash / Mihomo 全局模板':`Clash / Mihomo 专属模板 · ${cur.name}`;
+  if(tplReset)tplReset.textContent=cur.useGlobalTemplate?'恢复默认模板':'切回全局模板';
+  if(tplInput&&!tplDirty){
+    tplInput.value=cur.useGlobalTemplate?(subsData.template||''):(cur.template||subsData.template||'');
+    $('#subTplStatus').innerHTML='<span class="sub-dot ok"></span>语法有效';
+    $('#subTplStatus').className='sub-status ok';
+    $('#subTplWarnings').hidden=true;
+  }
+}
+
+function openTplDrawer(){
+  if(!subsData||!tplDrawer)return;
+  syncTplDrawerContent();
+  if(!tplDrawer.open)tplDrawer.showModal();
+  const inp=$('#subTemplateInput');
+  if(inp){inp.setSelectionRange(0,0);inp.scrollTop=0;}
+}
+
+function closeTplDrawer(){
+  if(tplDrawer?.open)tplDrawer.close();
+}
+
+function refreshMiniOrderNumbers(){
+  document.querySelectorAll('#subMiniOrderList .sub-order-mini-row .sub-index').forEach((el,i)=>{
+    el.textContent=String(i+1).padStart(2,'0');
+  });
+}
+
+function syncProfileModalSections(){
+  const f=$('#subForm');
+  if(!f||!['add-profile','edit-profile'].includes(f.dataset.subMode))return;
+  const scope=f.querySelector('input[name=scope]')?.value||'all';
+  const orderMode=f.querySelector('input[name=orderMode]')?.value||'global';
+  const tplMode=f.querySelector('input[name=tplMode]')?.value||'global';
+  if($('#subProfScopeBox'))$('#subProfScopeBox').hidden=scope!=='selected';
+  if($('#subProfOrderBox'))$('#subProfOrderBox').hidden=orderMode!=='custom';
+  if($('#subProfTplBox'))$('#subProfTplBox').hidden=tplMode!=='custom';
+}
+
+function openProfileModal(profile=null){
+  const isEdit=!!profile;
+  const profiles=getProfiles();
+  const canDelete=isEdit&&profiles.length>1;
+  const scope=profile?.scope||'all';
+  const orderMode=profile?.orderMode||'global';
+  const tplMode=profile&&!profile.useGlobalTemplate?'custom':'global';
+  const pol=profile?.policy||'demote';
+  const selNodes=new Set(profile?.nodeIds||[]);
+  const selUps=new Set(profile?.upstreamIds||[]);
+  const allNodes=subsData?.nodes||[];
+  const allUps=subsData?.upstreams||[];
+
+  // Build ordered node list for custom ordering
+  const orderRank=new Map((profile?.customOrder||[]).map((id,i)=>[id,i]));
+  const orderedNodes=[...allNodes].sort((a,b)=>(orderRank.has(a.id)?orderRank.get(a.id):9999)-(orderRank.has(b.id)?orderRank.get(b.id):9999));
+
+  const nodeChecks=allNodes.length?`<div class="sub-checklist">${allNodes.map(n=>`<label class="sub-check-item">
+    <span class="sub-check-left"><input type="checkbox" name="nodeIds" value="${esc(n.id)}" ${scope==='all'||selNodes.has(n.id)?'checked':''}><span class="sub-check-name">${esc(n.name)}</span></span>
+    <span class="sub-check-meta">${esc(PROTO_LABELS[n.protocol]||n.protocol)}</span></label>`).join('')}</div>`:'<p class="sub-field-note">尚未添加自建节点</p>';
+
+  const upChecks=allUps.length?`<div class="sub-checklist">${allUps.map(u=>`<label class="sub-check-item">
+    <span class="sub-check-left"><input type="checkbox" name="upstreamIds" value="${esc(u.id)}" ${scope==='all'||selUps.has(u.id)?'checked':''}><span class="sub-check-name">${esc(u.name)}</span></span>
+    <span class="sub-check-meta">${u.nodeCount} 节点</span></label>`).join('')}</div>`:'<p class="sub-field-note">尚未配置上游订阅源</p>';
+
+  const miniOrderRows=orderedNodes.length?`<div id="subMiniOrderList" class="sub-order-mini">${orderedNodes.map((n,i)=>`<div class="sub-order-mini-row" data-mini-id="${esc(n.id)}">
+    <span class="sub-order-mini-name"><span class="sub-index">${String(i+1).padStart(2,'0')}</span><span>${esc(n.name)}</span></span>
+    <span class="sub-order-btns"><button type="button" class="sub-icon-btn" data-mini-move="up" aria-label="上移">${CHEV_UP}</button><button type="button" class="sub-icon-btn" data-mini-move="down" aria-label="下移">${CHEV_DN}</button></span>
+  </div>`).join('')}</div>`:'<p class="sub-field-note">暂无可排序的自建节点</p>';
+
+  openDialog('sub-modal',isEdit?'编辑订阅配置':'新建订阅配置',`<form id="subForm" data-sub-mode="${isEdit?'edit-profile':'add-profile'}" data-edit-id="${esc(profile?.id||'')}" autocomplete="off">
+    <div class="sub-fields">
+      <div class="sub-grid">
+        <label>订阅名称<input name="name" required maxlength="40" value="${esc(profile?.name||'')}" placeholder="例如 手机专用 / 软路由专用"></label>
+        <label>VPS 异常联动<select name="policy">
+          <option value="demote" ${pol==='demote'?'selected':''}>自动沉底备用</option>
+          <option value="keep" ${pol==='keep'?'selected':''}>保持原顺序</option>
+          <option value="exclude" ${pol==='exclude'?'selected':''}>异常暂不导出</option>
+        </select></label>
+      </div>
+      <label class="sub-check"><input type="checkbox" name="enabled" ${profile?.enabled!==false?'checked':''}>启用该订阅（停用后对应导出链接立即返回 403）</label>
+
+      <input type="hidden" name="scope" value="${scope}">
+      <div>
+        <span class="sub-sec-title">节点纳入范围</span>
+        <div class="sub-modal-seg">
+          <button type="button" data-seg-key="scope" data-seg-val="all" aria-pressed="${scope==='all'}">全部节点与上游</button>
+          <button type="button" data-seg-key="scope" data-seg-val="selected" aria-pressed="${scope==='selected'}">自定义勾选</button>
+        </div>
+      </div>
+      <div id="subProfScopeBox" ${scope==='selected'?'':'hidden'}>
+        <span class="sub-sec-sub first">自建节点</span>
+        ${nodeChecks}
+        <span class="sub-sec-sub">上游订阅源</span>
+        ${upChecks}
+        <label class="sub-check mt"><input type="checkbox" name="autoIncludeNew" ${profile?.autoIncludeNew!==false?'checked':''}>新增自建节点时自动纳入此订阅</label>
+      </div>
+
+      <input type="hidden" name="orderMode" value="${orderMode}">
+      <div>
+        <span class="sub-sec-title">自建节点排序</span>
+        <div class="sub-modal-seg">
+          <button type="button" data-seg-key="orderMode" data-seg-val="global" aria-pressed="${orderMode==='global'}">沿用全局顺序</button>
+          <button type="button" data-seg-key="orderMode" data-seg-val="custom" aria-pressed="${orderMode==='custom'}">当前订阅独立排序</button>
+        </div>
+      </div>
+      <div id="subProfOrderBox" ${orderMode==='custom'?'':'hidden'}>
+        ${miniOrderRows}
+      </div>
+
+      <input type="hidden" name="tplMode" value="${tplMode}">
+      <div>
+        <span class="sub-sec-title">Clash / Mihomo YAML 模板</span>
+        <div class="sub-modal-seg">
+          <button type="button" data-seg-key="tplMode" data-seg-val="global" aria-pressed="${tplMode==='global'}">使用全局默认模板</button>
+          <button type="button" data-seg-key="tplMode" data-seg-val="custom" aria-pressed="${tplMode==='custom'}">专属自定义模板</button>
+        </div>
+      </div>
+      <div id="subProfTplBox" ${tplMode==='custom'?'':'hidden'}>
+        <textarea name="template" rows="7" spellcheck="false" placeholder="留空则复制全局默认模板作为起点">${esc(profile?.template||subsData?.template||'')}</textarea>
+      </div>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions">
+      ${canDelete?`<button type="button" id="subModalDelete" class="sub-btn-text danger" data-del-mode="profile" data-del-id="${esc(profile.id)}">删除订阅</button>`:''}
+      <div class="sub-modal-right">
+        <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+        <button type="submit" id="subSaveBtn" class="sub-btn-primary">${isEdit?'保存订阅':'创建订阅'}</button>
+      </div>
+    </div>
+  </form>`);
+}
+
+function vpsOptionsHTML(selectedId=''){
+  const opts=(subsData?.vpsOptions||[]);
+  return '<option value="">不关联（独立节点）</option>'+opts.map(v=>{
+    const st=v.status==='online'?(v.quotaExhausted?'流量耗尽':'在线'):v.status==='offline'?'离线':'状态未知';
+    return `<option value="${esc(v.id)}" ${v.id===selectedId?'selected':''}>${esc(v.name)} (${st})</option>`;
+  }).join('');
+}
+
+function openNodeModal(node=null){
+  const isEdit=!!node;
+  const proto=node?.protocol||'vless';
+  openDialog('sub-modal',isEdit?'编辑自建节点':'添加自建节点',`<form id="subForm" data-sub-mode="${isEdit?'edit-node':'add-node'}" data-edit-id="${esc(node?.id||'')}" autocomplete="off">
+    <div class="sub-fields">
+      <div class="sub-parse-box">
+        <span class="sub-field-note">可选：粘贴单条 <code>vless://</code>、<code>hy2://</code>、<code>hysteria2://</code> 或 <code>ss://</code> 链接快速填入表单</span>
+        <div class="sub-parse-row">
+          <input type="text" id="subUriParseInput" placeholder="vless://... 或 hy2://... 或 ss://..." autocomplete="off" spellcheck="false">
+          <button type="button" id="subUriParseBtn" class="sub-btn-ghost">解析填入</button>
+        </div>
+      </div>
+      <div class="sub-grid">
+        <label>节点名称<input name="name" required maxlength="80" value="${esc(node?.name||'')}" placeholder="例如 Edge-IPv6-Hysteria2"></label>
+        <label>代理协议<select name="protocol" id="subProtoSelect">
+          <option value="vless" ${proto==='vless'?'selected':''}>VLESS (TLS / Reality)</option>
+          <option value="hysteria2" ${proto==='hysteria2'?'selected':''}>Hysteria2</option>
+          <option value="ss" ${proto==='ss'?'selected':''}>Shadowsocks</option>
+        </select></label>
+      </div>
+      <div class="sub-grid-3">
+        <label>连接地址 (Server)<input name="server" required maxlength="253" value="${esc(node?.server||'')}" placeholder="域名、IPv4 或 IPv6 地址" spellcheck="false"></label>
+        <label>端口<input name="port" type="number" required min="1" max="65535" value="${esc(node?.port||'443')}"></label>
+      </div>
+      <div id="subProtoFields"></div>
+      <div class="sub-grid">
+        <label>关联监控 VPS<select name="vpsId">${vpsOptionsHTML(node?.vpsId||'')}</select></label>
+        <label>异常联动策略<select name="policy">
+          ${Object.entries(POLICY_LABELS).map(([k,v])=>`<option value="${k}" ${(node?.policy||'inherit')===k?'selected':''}>${v}</option>`).join('')}
+        </select></label>
+      </div>
+      <div class="sub-grid">
+        <label class="sub-check"><input type="checkbox" name="enabled" ${node?.enabled!==false?'checked':''}>启用该节点</label>
+        <label class="sub-check"><input type="checkbox" name="udp" ${node?.udp!==false?'checked':''}>启用 UDP 转发</label>
+      </div>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions">
+      ${isEdit?`<button type="button" id="subModalDelete" class="sub-btn-text danger" data-del-mode="node" data-del-id="${esc(node.id)}">删除节点</button>`:''}
+      <div class="sub-modal-right">
+        <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+        <button type="submit" id="subSaveBtn" class="sub-btn-primary">${isEdit?'保存节点':'添加节点'}</button>
+      </div>
+    </div>
+  </form>`);
+  renderProtoFields(proto,node||{});
+  $('#subProtoSelect').onchange=e=>renderProtoFields(e.target.value,node&&node.protocol===e.target.value?node:{});
+}
+
+function renderProtoFields(proto,d={}){
+  const isEdit=!!$('#subForm')?.dataset.editId;
+  const host=$('#subProtoFields');
+  if(!host)return;
+  if(proto==='vless'){
+    const sec=d.security||'tls',net=d.network||'tcp';
+    host.innerHTML=`
+      <label>UUID<input type="password" name="uuid" maxlength="128" autocomplete="off" data-1p-ignore placeholder="${isEdit?'留空保留已存储的 UUID':'必填：VLESS UUID'}" ${isEdit?'':'required'}></label>
+      <div class="sub-grid">
+        <label>安全模式<select name="security" id="subVlessSec">
+          <option value="tls" ${sec==='tls'?'selected':''}>TLS</option>
+          <option value="reality" ${sec==='reality'?'selected':''}>Reality</option>
+          <option value="none" ${sec==='none'?'selected':''}>无 (none)</option>
+        </select></label>
+        <label>传输协议<select name="network" id="subVlessNet">
+          <option value="tcp" ${net==='tcp'?'selected':''}>TCP</option>
+          <option value="ws" ${net==='ws'?'selected':''}>WebSocket (ws)</option>
+          <option value="grpc" ${net==='grpc'?'selected':''}>gRPC</option>
+        </select></label>
+      </div>
+      <label>TLS SNI（独立字段，绝不用连接地址覆盖）<input name="sni" maxlength="253" value="${esc(d.sni||'')}" placeholder="如与 Server 不同请单独填写，留空不输出" spellcheck="false"></label>
+      <div class="sub-grid">
+        <label>Flow（流控）<input name="flow" maxlength="40" value="${esc(d.flow||'')}" placeholder="如 xtls-rprx-vision" spellcheck="false"></label>
+        <label>客户端指纹 (fp)<input name="fp" maxlength="32" value="${esc(d.fp||'')}" placeholder="如 chrome / safari / ios" spellcheck="false"></label>
+      </div>
+      <div id="subRealityBox" class="sub-grid" ${sec==='reality'?'':'hidden'}>
+        <label>Reality 公钥 (pbk)<input name="pbk" maxlength="128" value="${esc(d.pbk||'')}" placeholder="Reality Public Key" spellcheck="false"></label>
+        <label>Reality ShortId (sid)<input name="sid" maxlength="32" value="${esc(d.sid||'')}" placeholder="十六进制 ShortId（选填）" spellcheck="false"></label>
+      </div>
+      <div id="subWsBox" class="sub-grid" ${net==='ws'?'':'hidden'}>
+        <label>WS 路径<input name="path" maxlength="200" value="${esc(d.path||'')}" placeholder="/ws" spellcheck="false"></label>
+        <label>WS Host<input name="host" maxlength="253" value="${esc(d.host||'')}" placeholder="选填" spellcheck="false"></label>
+      </div>
+      <div id="subGrpcBox" ${net==='grpc'?'':'hidden'}>
+        <label>gRPC ServiceName<input name="serviceName" maxlength="128" value="${esc(d.serviceName||'')}" placeholder="选填" spellcheck="false"></label>
+      </div>
+      <label class="sub-check"><input type="checkbox" name="skipCertVerify" ${d.skipCertVerify?'checked':''}>跳过 TLS 证书校验（建议保持关闭）</label>`;
+    $('#subVlessSec').onchange=e=>{$('#subRealityBox').hidden=e.target.value!=='reality';};
+    $('#subVlessNet').onchange=e=>{
+      $('#subWsBox').hidden=e.target.value!=='ws';
+      $('#subGrpcBox').hidden=e.target.value!=='grpc';
+    };
+  }else if(proto==='hysteria2'){
+    const obfs=d.obfs||'';
+    host.innerHTML=`
+      <label>Hysteria2 密码<input type="password" name="password" maxlength="256" autocomplete="off" data-1p-ignore placeholder="${isEdit?'留空保留已存储的密码':'必填：认证密码'}" ${isEdit?'':'required'}></label>
+      <label>TLS SNI（独立字段，绝不用连接地址覆盖）<input name="sni" maxlength="253" value="${esc(d.sni||'')}" placeholder="如连接 IPv6 域名但证书为另一域名，请在此填写证书域名" spellcheck="false"></label>
+      <div class="sub-grid">
+        <label>混淆模式 (obfs)<select name="obfs" id="subHyObfs">
+          <option value="" ${!obfs?'selected':''}>无</option>
+          <option value="salamander" ${obfs==='salamander'?'selected':''}>salamander</option>
+        </select></label>
+        <label id="subHyObfsPwWrap" ${obfs?'':'hidden'}>混淆密码<input type="password" name="obfsPassword" maxlength="256" autocomplete="off" placeholder="${d.hasObfsPassword?'留空保留原混淆密码':'混淆密码'}"></label>
+      </div>
+      <div class="sub-grid">
+        <label>上行带宽（选填）<input name="up" maxlength="32" value="${esc(d.up||'')}" placeholder="例如 100 Mbps"></label>
+        <label>下行带宽（选填）<input name="down" maxlength="32" value="${esc(d.down||'')}" placeholder="例如 500 Mbps"></label>
+      </div>
+      <label class="sub-check"><input type="checkbox" name="skipCertVerify" ${d.skipCertVerify?'checked':''}>跳过 TLS 证书校验（默认关闭，推荐开启严格校验并填对 SNI）</label>`;
+    $('#subHyObfs').onchange=e=>{$('#subHyObfsPwWrap').hidden=!e.target.value;};
+  }else{
+    const cur=d.cipher||'aes-256-gcm';
+    const ciphers=SS_CIPHERS.includes(cur)?SS_CIPHERS:[cur,...SS_CIPHERS];
+    host.innerHTML=`
+      <label>加密方式 (Cipher)<select name="cipher">${ciphers.map(c=>`<option value="${esc(c)}" ${c===cur?'selected':''}>${esc(c)}</option>`).join('')}</select></label>
+      <label>Shadowsocks 密码<input type="password" name="password" maxlength="256" autocomplete="off" data-1p-ignore placeholder="${isEdit?'留空保留已存储的密码':'必填：节点密码'}" ${isEdit?'':'required'}></label>`;
+  }
+}
+
+function decodeB64Client(str){
+  const clean=str.replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/');
+  const pad=clean+'='.repeat((4-clean.length%4)%4);
+  const bin=atob(pad);
+  const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+function splitHostPortClient(hp){
+  if(hp.startsWith('[')){
+    const idx=hp.indexOf(']:');
+    if(idx<0)throw Error('IPv6 地址与端口格式无效');
+    return [hp.slice(1,idx),hp.slice(idx+2)];
+  }
+  const idx=hp.lastIndexOf(':');
+  if(idx<0)throw Error('缺少端口');
+  return [hp.slice(0,idx),hp.slice(idx+1)];
+}
+
+function parseUriClient(raw){
+  const uri=raw.trim();
+  const low=uri.toLowerCase();
+  if(low.startsWith('vless://')){
+    const u=new URL('https://'+uri.slice(8));
+    const q=u.searchParams;
+    return {
+      protocol:'vless',name:decodeURIComponent(u.hash.slice(1))||`VLESS-${u.hostname}`,
+      server:u.hostname.replace(/^\[|\]$/g,''),port:u.port||'443',uuid:decodeURIComponent(u.username),
+      security:(q.get('security')||'none').toLowerCase(),network:(q.get('type')||q.get('network')||'tcp').toLowerCase(),
+      sni:q.get('sni')||q.get('peer')||'',flow:q.get('flow')||'',fp:q.get('fp')||'',
+      pbk:q.get('pbk')||'',sid:q.get('sid')||'',path:q.get('path')||'',host:q.get('host')||'',
+      serviceName:q.get('serviceName')||'',skipCertVerify:['1','true'].includes(q.get('allowInsecure')||q.get('insecure')||'')
+    };
+  }
+  if(low.startsWith('hy2://')||low.startsWith('hysteria2://')){
+    const u=new URL('https://'+uri.split('://')[1]);
+    const q=u.searchParams;
+    return {
+      protocol:'hysteria2',name:decodeURIComponent(u.hash.slice(1))||`HY2-${u.hostname}`,
+      server:u.hostname.replace(/^\[|\]$/g,''),port:u.port||'443',password:decodeURIComponent(u.username),
+      sni:q.get('sni')||q.get('peer')||'',obfs:q.get('obfs')||'',obfsPassword:q.get('obfs-password')||'',
+      up:q.get('up')||'',down:q.get('down')||'',skipCertVerify:['1','true'].includes(q.get('insecure')||q.get('allowInsecure')||'')
+    };
+  }
+  if(low.startsWith('ss://')){
+    let body=uri.slice(5),name='';
+    const hash=body.indexOf('#');
+    if(hash>=0){name=decodeURIComponent(body.slice(hash+1));body=body.slice(0,hash);}
+    const qm=body.indexOf('?');
+    if(qm>=0)body=body.slice(0,qm);
+    let cipher='',password='',host='',port='';
+    if(body.includes('@')){
+      const at=body.lastIndexOf('@');
+      const user=decodeURIComponent(body.slice(0,at));
+      [host,port]=splitHostPortClient(body.slice(at+1));
+      const creds=user.includes(':')?user:decodeB64Client(user);
+      const col=creds.indexOf(':');
+      cipher=creds.slice(0,col);password=creds.slice(col+1);
+    }else{
+      const dec=decodeB64Client(body);
+      const at=dec.lastIndexOf('@');
+      const creds=dec.slice(0,at);
+      [host,port]=splitHostPortClient(dec.slice(at+1));
+      const col=creds.indexOf(':');
+      cipher=creds.slice(0,col);password=creds.slice(col+1);
+    }
+    return {protocol:'ss',name:name||`SS-${host}`,server:host,port,cipher,password};
+  }
+  throw Error('仅支持 vless://、hy2://、hysteria2:// 或 ss:// 链接');
+}
+
+function parseUriIntoForm(){
+  const raw=$('#subUriParseInput')?.value||'';
+  if(!raw.trim())return warn('请先粘贴节点链接');
+  try{
+    const p=parseUriClient(raw);
+    const f=$('#subForm');
+    f.elements.name.value=p.name;
+    f.elements.protocol.value=p.protocol;
+    f.elements.server.value=p.server;
+    f.elements.port.value=p.port;
+    renderProtoFields(p.protocol,p);
+    if(p.uuid&&f.elements.uuid)f.elements.uuid.value=p.uuid;
+    if(p.password&&f.elements.password)f.elements.password.value=p.password;
+    if(p.obfsPassword&&f.elements.obfsPassword)f.elements.obfsPassword.value=p.obfsPassword;
+    $('#notice').hidden=true;
+    toast('已解析链接并填入表单，请核对后保存');
+  }catch(e){warn(e.message||'链接格式无效');}
+}
+
+function openQuickImportModal(){
+  openDialog('sub-modal','单条链接快速导入',`<form id="subForm" data-sub-mode="import-uri" autocomplete="off">
+    <div class="sub-fields">
+      <label>节点分享链接<textarea name="uri" required placeholder="粘贴单条 vless://、hy2://、hysteria2:// 或 ss:// 链接"></textarea>
+        <span class="sub-field-note">服务端将严格分离连接地址 (Server) 与 TLS SNI，密钥加密写入独立私有存储。</span></label>
+      <div class="sub-grid">
+        <label>关联监控 VPS<select name="vpsId">${vpsOptionsHTML('')}</select></label>
+        <label>异常联动策略<select name="policy">
+          ${Object.entries(POLICY_LABELS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}
+        </select></label>
+      </div>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions"><div class="sub-modal-right"><button type="button" class="sub-btn-ghost" data-cancel>取消</button><button type="submit" id="subSaveBtn" class="sub-btn-primary">解析并导入</button></div></div>
+  </form>`);
+}
+
+function openUpstreamModal(up=null){
+  const isEdit=!!up;
+  openDialog('sub-modal',isEdit?'编辑上游订阅源':'添加上游订阅源',`<form id="subForm" data-sub-mode="${isEdit?'edit-up':'add-up'}" data-edit-id="${esc(up?.id||'')}" autocomplete="off">
+    <div class="sub-fields">
+      <label>上游名称<input name="name" required maxlength="40" value="${esc(up?.name||'')}" placeholder="例如 JMS"></label>
+      <label>订阅链接 (HTTPS)<input type="password" name="url" maxlength="1024" autocomplete="off" data-1p-ignore placeholder="${isEdit?'留空保留原有上游链接':'https://...'}" ${isEdit?'':'required'}>
+        <span class="sub-field-note">支持 Base64 编码或纯文本 URI 列表（SS / VLESS / Hysteria2），默认禁止内网地址防 SSRF。</span></label>
+      <label>自动同步间隔（分钟）<input name="intervalMinutes" type="number" min="0" max="1440" required value="${esc(up?.intervalMinutes??60)}">
+        <span class="sub-field-note">填 0 表示仅手动同步，否则范围 5–1440 分钟。</span></label>
+      <label class="sub-check"><input type="checkbox" name="enabled" ${up?.enabled!==false?'checked':''}>启用该上游源并合并到导出订阅</label>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions">
+      ${isEdit?`<button type="button" id="subModalDelete" class="sub-btn-text danger" data-del-mode="up" data-del-id="${esc(up.id)}">删除订阅源</button>`:''}
+      <div class="sub-modal-right">
+        <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+        <button type="submit" id="subSaveBtn" class="sub-btn-primary">${isEdit?'保存上游源':'添加并保存'}</button>
+      </div>
+    </div>
+  </form>`);
+}
+
+function openSubConfirm(title,message,dangerLabel,fn){
+  subConfirmFn=fn;
+  openDialog('remove',title,`<p>${message}</p><p id="notice" role="alert" hidden></p>
+    <div class="actions"><button type="button" data-cancel>取消</button><button type="button" id="subConfirmAction" class="danger">${esc(dangerLabel)}</button></div>`);
+}
+
+async function runSubConfirm(){
+  if(!subConfirmFn||subBusy)return;
+  subBusy=true;
+  try{
+    await subConfirmFn();
+    modal.close();
+  }catch(e){warn(e.message);}
+  finally{subBusy=false;}
+}
+
+async function submitSubForm(e){
+  if(subBusy)return;
+  const f=e.target,mode=f.dataset.subMode,fd=new FormData(f);
+  subBusy=true;
+  const btn=$('#subSaveBtn');
+  if(btn)btn.disabled=true;
+  try{
+    if(mode==='import-uri'){
+      subsData=await subApi('nodes',{action:'import_uri',uri:fd.get('uri')||'',vpsId:fd.get('vpsId')||'',policy:fd.get('policy')||'inherit'});
+      modal.close();renderSubs();toast('已解析并导入自建节点');
+    }else if(mode==='add-node'||mode==='edit-node'){
+      const proto=fd.get('protocol');
+      const node={
+        name:fd.get('name'),protocol:proto,server:fd.get('server'),port:Number(fd.get('port')),
+        vpsId:fd.get('vpsId')||'',policy:fd.get('policy')||'inherit',
+        enabled:fd.has('enabled'),udp:fd.has('udp'),
+      };
+      if(proto==='vless'){
+        Object.assign(node,{
+          uuid:fd.get('uuid')||'',security:fd.get('security'),network:fd.get('network'),
+          sni:fd.get('sni')||'',flow:fd.get('flow')||'',fp:fd.get('fp')||'',
+          pbk:fd.get('pbk')||'',sid:fd.get('sid')||'',path:fd.get('path')||'',
+          host:fd.get('host')||'',serviceName:fd.get('serviceName')||'',
+          skipCertVerify:fd.has('skipCertVerify'),
+        });
+      }else if(proto==='hysteria2'){
+        Object.assign(node,{
+          password:fd.get('password')||'',sni:fd.get('sni')||'',obfs:fd.get('obfs')||'',
+          obfsPassword:fd.get('obfsPassword')||'',up:fd.get('up')||'',down:fd.get('down')||'',
+          skipCertVerify:fd.has('skipCertVerify'),
+        });
+      }else{
+        Object.assign(node,{cipher:fd.get('cipher'),password:fd.get('password')||''});
+      }
+      const payload=mode==='add-node'?{action:'add',node}:{action:'edit',id:f.dataset.editId,node};
+      subsData=await subApi('nodes',payload);
+      modal.close();renderSubs();toast(mode==='add-node'?'节点已添加并重建快照':'节点已保存并更新快照');
+    }else if(mode==='add-up'||mode==='edit-up'){
+      const payload={
+        action:mode==='add-up'?'add':'edit',
+        name:fd.get('name'),url:fd.get('url')||'',
+        intervalMinutes:Number(fd.get('intervalMinutes')),enabled:fd.has('enabled'),
+      };
+      if(mode==='edit-up')payload.id=f.dataset.editId;
+      subsData=await subApi('upstreams',payload);
+      modal.close();renderSubs();toast(mode==='add-up'?'上游订阅源已添加':'上游订阅源已保存');
+    }else if(mode==='add-profile'||mode==='edit-profile'){
+      const scope=fd.get('scope')||'all';
+      const orderMode=fd.get('orderMode')||'global';
+      const useGlobalTemplate=(fd.get('tplMode')||'global')==='global';
+      const customOrder=[...f.querySelectorAll('#subMiniOrderList .sub-order-mini-row')].map(r=>r.dataset.miniId).filter(Boolean);
+      const payload={
+        action:mode==='add-profile'?'add':'edit',
+        name:fd.get('name'),
+        enabled:fd.has('enabled'),
+        policy:fd.get('policy')||'demote',
+        scope,
+        nodeIds:fd.getAll('nodeIds'),
+        upstreamIds:fd.getAll('upstreamIds'),
+        autoIncludeNew:fd.has('autoIncludeNew'),
+        orderMode,
+        customOrder,
+        useGlobalTemplate,
+        template:useGlobalTemplate?'':(fd.get('template')||''),
+      };
+      if(mode==='edit-profile')payload.id=f.dataset.editId;
+      subsData=await subApi('profiles',payload);
+      if(subsData.changed)activeSubId=subsData.changed;
+      tplDirty=false;
+      modal.close();renderSubs();toast(mode==='add-profile'?'新订阅已创建并生成独立 Token':'订阅配置已更新');
+    }
+  }catch(err){warn(err.message);}
+  finally{subBusy=false;if(btn)btn.disabled=false;}
+}
+
+async function copyExportUrl(client,subId){
+  try{
+    const cur=activeProfile();
+    const targetId=subId||cur?.id||null;
+    const {url}=await subApi('export-url',{client,subId:targetId});
+    const labelMap={shadowrocket:'Shadowrocket / V2Ray',clash:'Clash / Mihomo',surge:'Surge',singbox:'Sing-box'};
+    const label=labelMap[client]||client;
+    if(navigator.clipboard?.writeText){
+      try{
+        await navigator.clipboard.writeText(url);
+        toast(`已复制 ${label} 订阅链接`);
+        return;
+      }catch{}
+    }
+    openDialog('sub-modal',`复制 ${label} 订阅链接`,`<p>浏览器未授予剪贴板权限，请手动全选下方链接复制（关闭弹窗后立即清除）：</p>
+      <div class="sub-copy-box">${esc(url)}</div>
+      <div class="sub-modal-actions"><div class="sub-modal-right"><button type="button" data-done class="sub-btn-primary">完成</button></div></div>`);
+  }catch(e){toast('获取链接失败：'+e.message);}
+}
+
+async function reorderNodes(newOrder){
+  if(subBusy)return;
+  subBusy=true;
+  try{
+    subsData=await subApi('nodes',{action:'reorder',order:newOrder});
+    renderSubs();toast('已更新节点导出优先级');
+  }catch(e){toast(e.message);}
+  finally{subBusy=false;}
+}
+
+async function validateTemplateNow(){
+  const input=$('#subTemplateInput');
+  const badge=$('#subTplStatus'),warnBox=$('#subTplWarnings');
+  if(!input||!badge)return true;
+  try{
+    const res=await subApi('validate-template',{template:input.value});
+    if(res.ok){
+      badge.innerHTML='<span class="sub-dot ok"></span>语法有效';badge.className='sub-status ok';
+      if(res.warnings?.length){
+        warnBox.textContent=res.warnings.join('；');
+        warnBox.hidden=false;
+      }else warnBox.hidden=true;
+      return true;
+    }
+    badge.innerHTML=`<span class="sub-dot bad"></span>${esc(res.error)}`;badge.className='sub-status bad';
+    warnBox.hidden=true;
+    return false;
+  }catch(e){
+    badge.innerHTML='<span class="sub-dot bad"></span>校验失败';badge.className='sub-status bad';
+    return false;
+  }
+}
+
+// Event Wiring for Unified Console & Subscription Views
+$('#subGlobalPolicy').onclick=async e=>{
+  const btn=e.target.closest('[data-policy]');
+  const cur=activeProfile();
+  if(!btn||subBusy||!subsData||!cur||btn.dataset.policy===cur.policy)return;
+  subBusy=true;
+  try{
+    subsData=await subApi('settings',{subId:cur.id==='default'?undefined:cur.id,policy:btn.dataset.policy});
+    renderSubs();toast(`已更新「${cur.name}」异常联动策略`);
+  }catch(err){toast(err.message);renderSubs();}
+  finally{subBusy=false;}
+};
+$('#subAddNode').onclick=()=>openNodeModal();
+$('#subQuickImport').onclick=()=>openQuickImportModal();
+$('#subAddUpstream').onclick=()=>openUpstreamModal();
+$('#subAddProfile').onclick=()=>openProfileModal();
+$('#subOpenTplDrawer').onclick=openTplDrawer;
+$('#settingsOpenTpl').onclick=openTplDrawer;
+$('#tplDrawerClose').onclick=closeTplDrawer;
+tplDrawer.onclick=e=>{if(e.target===tplDrawer)closeTplDrawer();};
+$('#subSyncAll').onclick=async()=>{
+  if(subBusy)return;
+  const btn=$('#subSyncAll');btn.disabled=true;btn.textContent='同步中…';subBusy=true;
+  try{
+    const res=await subApi('upstreams',{action:'sync'});
+    subsData=res;renderSubs();
+    const okCount=(res.sync||[]).filter(x=>x.ok).length;
+    const total=(res.sync||[]).length;
+    toast(total?`同步完成：${okCount}/${total} 个上游源成功`:'暂无已启用的上游订阅源');
+  }catch(e){toast('同步失败：'+e.message);}
+  finally{subBusy=false;btn.disabled=false;btn.textContent='全部同步';}
+};
+
+$('#subNodesList').onclick=async e=>{
+  const b=e.target.closest('button');
+  if(!b||!subsData)return;
+  if(b.hasAttribute('data-sub-empty-add'))return openNodeModal();
+  if(b.hasAttribute('data-sub-empty-import'))return openQuickImportModal();
+  if(b.dataset.nodeEdit){
+    const n=subsData.nodes.find(x=>x.id===b.dataset.nodeEdit);
+    if(n)openNodeModal(n);
+  }else if(b.dataset.nodeDel){
+    const n=subsData.nodes.find(x=>x.id===b.dataset.nodeDel);
+    if(n)openSubConfirm('删除自建节点',`确认删除节点「${esc(n.name)}」？将立即从导出订阅中移除。`,'确认删除',async()=>{
+      subsData=await subApi('nodes',{action:'remove',id:n.id,confirm:true});
+      renderSubs();toast('节点已删除');
+    });
+  }else if(b.dataset.nodeToggle){
+    if(subBusy)return;
+    subBusy=true;
+    try{
+      subsData=await subApi('nodes',{action:'toggle',id:b.dataset.nodeToggle});
+      renderSubs();
+    }catch(err){toast(err.message);}
+    finally{subBusy=false;}
+  }else if(b.dataset.nodeMove){
+    const ids=subsData.nodes.map(x=>x.id);
+    const i=ids.indexOf(b.dataset.id);
+    const j=b.dataset.nodeMove==='up'?i-1:i+1;
+    if(i>=0&&j>=0&&j<ids.length){
+      [ids[i],ids[j]]=[ids[j],ids[i]];
+      reorderNodes(ids);
+    }
+  }
+};
+
+// HTML5 Drag & Drop Reorder
+$('#subNodesList').addEventListener('dragstart',e=>{
+  const card=e.target.closest('.sub-row');
+  if(!card)return;
+  dragNodeId=card.dataset.nodeId;
+  card.classList.add('dragging');
+  e.dataTransfer.effectAllowed='move';
+});
+$('#subNodesList').addEventListener('dragover',e=>{
+  const card=e.target.closest('.sub-row');
+  if(!card||!dragNodeId||card.dataset.nodeId===dragNodeId)return;
+  e.preventDefault();
+  card.classList.add('drag-over');
+});
+$('#subNodesList').addEventListener('dragleave',e=>{
+  e.target.closest('.sub-row')?.classList.remove('drag-over');
+});
+$('#subNodesList').addEventListener('drop',e=>{
+  const card=e.target.closest('.sub-row');
+  if(!card||!dragNodeId||!subsData)return;
+  e.preventDefault();
+  card.classList.remove('drag-over');
+  const targetId=card.dataset.nodeId;
+  if(targetId===dragNodeId)return;
+  const ids=subsData.nodes.map(x=>x.id);
+  const from=ids.indexOf(dragNodeId),to=ids.indexOf(targetId);
+  if(from<0||to<0)return;
+  ids.splice(from,1);
+  ids.splice(to,0,dragNodeId);
+  dragNodeId=null;
+  reorderNodes(ids);
+});
+$('#subNodesList').addEventListener('dragend',()=>{
+  dragNodeId=null;
+  document.querySelectorAll('.sub-row.dragging,.sub-row.drag-over').forEach(el=>el.classList.remove('dragging','drag-over'));
+});
+
+$('#subUpstreamsList').onclick=async e=>{
+  const b=e.target.closest('button');
+  if(!b||!subsData)return;
+  if(b.hasAttribute('data-sub-empty-up'))return openUpstreamModal();
+  if(b.dataset.upEdit){
+    const u=subsData.upstreams.find(x=>x.id===b.dataset.upEdit);
+    if(u)openUpstreamModal(u);
+  }else if(b.dataset.upDel){
+    const u=subsData.upstreams.find(x=>x.id===b.dataset.upDel);
+    if(u)openSubConfirm('删除上游订阅',`确认删除上游订阅「${esc(u.name)}」及其缓存节点？`,'确认删除',async()=>{
+      subsData=await subApi('upstreams',{action:'remove',id:u.id,confirm:true});
+      renderSubs();toast('上游订阅已删除');
+    });
+  }else if(b.dataset.upToggle){
+    if(subBusy)return;
+    subBusy=true;
+    try{
+      subsData=await subApi('upstreams',{action:'toggle',id:b.dataset.upToggle});
+      renderSubs();
+    }catch(err){toast(err.message);}
+    finally{subBusy=false;}
+  }else if(b.dataset.upSync){
+    if(subBusy)return;
+    subBusy=true;b.disabled=true;b.textContent='同步中…';
+    try{
+      const res=await subApi('upstreams',{action:'sync',id:b.dataset.upSync});
+      subsData=res;renderSubs();
+      const item=(res.sync||[])[0];
+      toast(item?.ok?`同步成功：获取 ${item.nodeCount} 个节点`:(item?.error||'同步失败，已保留缓存'));
+    }catch(err){toast('同步失败：'+err.message);}
+    finally{subBusy=false;b.disabled=false;b.textContent='立即同步';}
+  }
+};
+
+$('#subProfileBar').onclick=e=>{
+  const b=e.target.closest('button');
+  if(!b||!subsData)return;
+  if(b.dataset.profSelect){
+    activeSubId=b.dataset.profSelect;
+    tplDirty=false;
+    renderSubs();
+  }
+};
+
+$('#subExportBox').onclick=async e=>{
+  const b=e.target.closest('button');
+  if(!b)return;
+  if(b.dataset.copySub)copyExportUrl(b.dataset.copySub,b.dataset.subId);
+  else if(b.hasAttribute('data-open-tpl'))openTplDrawer();
+  else if(b.dataset.profEdit){
+    const p=getProfiles().find(x=>x.id===b.dataset.profEdit);
+    if(p)openProfileModal(p);
+  }else if(b.dataset.profToggle){
+    if(subBusy)return;
+    subBusy=true;
+    try{
+      subsData=await subApi('profiles',{action:'toggle',id:b.dataset.profToggle});
+      renderSubs();
+    }catch(err){toast(err.message);}
+    finally{subBusy=false;}
+  }else if(b.id==='subRotateToken'){
+    const cur=activeProfile();
+    const sid=b.dataset.subId||cur?.id;
+    const sname=cur?.name||'当前订阅';
+    openSubConfirm('刷新订阅 Token',`刷新后立即为「${esc(sname)}」生成新的高熵随机 Token，<strong>该订阅旧链接将立刻失效</strong>（不影响其他订阅）。确认继续？`,'确认刷新 Token',async()=>{
+      subsData=await subApi('rotate-token',{confirm:true,subId:sid==='default'?undefined:sid});
+      renderSubs();toast(`「${sname}」Token 已刷新，旧链接已吊销`);
+    });
+  }
+};
+
+$('#subTemplateInput').addEventListener('input',()=>{
+  tplDirty=true;
+  clearTimeout(tplTimer);
+  tplTimer=setTimeout(validateTemplateNow,400);
+});
+$('#subTplValidate').onclick=async()=>{
+  const ok=await validateTemplateNow();
+  toast(ok?'YAML 模板语法校验通过':'YAML 模板存在语法错误，请检查');
+};
+$('#subTplSave').onclick=async()=>{
+  if(subBusy)return;
+  const ok=await validateTemplateNow();
+  if(!ok)return toast('请先修复 YAML 模板语法错误');
+  const cur=activeProfile();
+  const payload={template:$('#subTemplateInput').value};
+  if(cur&&!cur.useGlobalTemplate)payload.subId=cur.id;
+  subBusy=true;
+  try{
+    subsData=await subApi('settings',payload);
+    tplDirty=false;renderSubs();toast('YAML 模板已保存并重建导出快照');
+  }catch(e){toast('保存失败：'+e.message);}
+  finally{subBusy=false;}
+};
+$('#subTplReset').onclick=()=>{
+  const cur=activeProfile();
+  const isCustom=cur&&!cur.useGlobalTemplate;
+  closeTplDrawer();
+  openSubConfirm(
+    isCustom?'切回全局默认模板':'恢复默认 YAML 模板',
+    isCustom?`确认让「${esc(cur.name)}」改用全局默认 Clash / Mihomo 模板？`:'确认将 Clash / Mihomo 全局模板恢复为内置默认模板（含 ipv6、DNS、Auto-Failover 与内网直连规则）？',
+    isCustom?'切回全局模板':'恢复默认',
+    async()=>{
+      const payload=isCustom?{resetTemplate:true,subId:cur.id}:{resetTemplate:true};
+      subsData=await subApi('settings',payload);
+      tplDirty=false;renderSubs();toast(isCustom?'已切回全局默认模板':'已恢复默认 YAML 模板');
+    }
+  );
+};
+poll();

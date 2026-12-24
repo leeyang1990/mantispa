@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>流量监控</title>
+  <link rel="stylesheet" href="/site.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <div id="loginWrap" class="login-stage" hidden>
+      <form id="login">
+        <div class="login-mark" aria-hidden="true">
+          <svg class="logo" viewBox="0 0 44 44" fill="none">
+            <rect width="44" height="44" rx="13" fill="#12141a"/>
+            <path d="M9 24.5h6.2l4.8-12 5 19.5 4-11.5h6" stroke="#6ee7b7" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <h1>流量监控</h1>
+        <p class="login-sub">节点监控与多端订阅控制台</p>
+        <p id="lan-note" hidden>仅限可信家庭网络。此连接使用 HTTP，密码和会话未经加密。</p>
+        <input type="password" id="password" autocomplete="current-password" required maxlength="128" placeholder="输入访问密码" aria-label="密码">
+        <button type="submit">进入控制台</button>
+        <p id="error" role="alert" hidden></p>
+      </form>
+    </div>
+
+    <section id="dashboard" class="app-shell" hidden>
+      <header class="top app-topbar">
+        <div class="brand">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v9H3zM14 3h7v5h-7zM3 16h7v5H3zM14 12h7v9h-7z"/></svg>
+          <span>服务监控</span>
+        </div>
+
+        <nav id="appNav" class="app-nav" aria-label="主导航">
+          <button type="button" class="nav-item" data-nav="overview" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/></svg>
+            <span class="nav-num" aria-hidden="true">01</span>
+            <span class="nav-label">总览</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="nodes" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2.6"/><circle cx="5.5" cy="18" r="2.6"/><circle cx="18.5" cy="18" r="2.6"/><path d="M10.7 7.3L6.8 15.6M13.3 7.3l3.9 8.3M8.1 18h7.8"/></svg>
+            <span class="nav-num" aria-hidden="true">02</span>
+            <span class="nav-label">节点</span>
+            <span class="nav-badge" id="navBadgeNodes">0</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="subs" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.1.3l2.6-2.6a5 5 0 0 0-7.1-7.1l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.1-.3L4.3 13.3a5 5 0 0 0 7.1 7.1l1.5-1.5"/></svg>
+            <span class="nav-num" aria-hidden="true">03</span>
+            <span class="nav-label">订阅</span>
+            <span class="nav-badge" id="navBadgeSubs">1</span>
+          </button>
+          <button type="button" class="nav-item" id="settings" data-nav="settings" aria-controls="looks" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9.6 2h4.8l.6 2.7 2 1.2 2.7-.8 2.4 4.1-2 1.9v2l2 1.8-2.4 4.1-2.7-.8-2 1.2-.6 2.6H9.6L9 19.4l-2-1.2-2.7.8-2.4-4.1 2-1.8v-2l-2-1.9 2.4-4.1 2.7.8 2-1.2z"/>
+              <circle cx="12" cy="12" r="3.5"/>
+            </svg>
+            <span class="nav-num" aria-hidden="true">04</span>
+            <span class="nav-label">设置</span>
+          </button>
+        </nav>
+
+        <span class="rule"></span>
+
+        <div class="top-actions">
+          <button type="button" id="add"><span aria-hidden="true">＋</span> 添加服务</button>
+          <button type="button" id="back" hidden>‹ 返回面板</button>
+          <button type="button" id="logout" title="退出登录" aria-label="退出登录"></button>
+        </div>
+      </header>
+
+      <div class="app-workspace">
+        <div id="warning" role="alert" hidden></div>
+
+        <!-- VIEW 1: OVERVIEW (Monitor Dashboard) -->
+        <section id="viewOverview" class="app-view">
+          <div id="origin" class="overview-origin"></div>
+          <div id="overviewSummary" class="bento-summary" hidden></div>
+          <div id="cards"></div>
+          <div id="empty" hidden>
+            <h2>尚未添加服务</h2>
+            <p id="emptyNote"></p>
+            <button type="button" id="firstAdd" hidden>＋ 添加首个服务</button>
+          </div>
+        </section>
+
+        <!-- VIEW 2: NODES & UPSTREAMS -->
+        <section id="viewNodes" class="app-view" hidden>
+          <div class="view-head">
+            <div class="view-head-main">
+              <h1>节点与上游</h1>
+              <div id="nodesTelemetry" class="sub-telemetry"></div>
+            </div>
+            <div class="view-head-actions">
+              <button type="button" id="subQuickImport" class="sub-btn-ghost">链接快导</button>
+              <button type="button" id="subAddNode" class="sub-btn-primary">添加节点</button>
+            </div>
+          </div>
+          <div id="subBannerNodes" class="sub-banner" role="alert" hidden></div>
+          <div class="nodes-workspace">
+            <section class="panel-surface">
+              <div class="surface-head">
+                <div class="surface-title">
+                  <h2>自建节点</h2>
+                  <span class="surface-count" id="subCountNodes">0</span>
+                </div>
+                <span class="surface-meta">拖拽或微调优先级</span>
+              </div>
+              <div id="subNodesList"></div>
+            </section>
+            <section class="panel-surface">
+              <div class="surface-head">
+                <div class="surface-title">
+                  <h2>上游订阅源</h2>
+                  <span class="surface-count" id="subCountUpstreams">0</span>
+                </div>
+                <div class="surface-ops">
+                  <button type="button" id="subSyncAll" class="sub-btn-text">全部同步</button>
+                  <button type="button" id="subAddUpstream" class="sub-btn-ghost">添加上游</button>
+                </div>
+              </div>
+              <div id="subUpstreamsList"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- VIEW 3: SUBSCRIPTIONS & 4-CLIENT EXPORT -->
+        <section id="viewSubs" class="app-view" hidden>
+          <div class="view-head">
+            <div class="view-head-main">
+              <h1>多端订阅</h1>
+              <div id="subsTelemetry" class="sub-telemetry"></div>
+            </div>
+            <div class="view-head-actions">
+              <button type="button" id="subOpenTplDrawer" class="sub-btn-ghost">YAML 模板</button>
+              <button type="button" id="subAddProfile" class="sub-btn-primary">新建订阅</button>
+            </div>
+          </div>
+          <div id="subBanner" class="sub-banner" role="alert" hidden></div>
+          <div id="subProfileBar" class="sub-profile-bar"></div>
+          <div class="subs-workspace">
+            <div id="subExportBox"></div>
+            <div id="subPreviewBox"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: SETTINGS (Services + Policy + 10-Theme Gallery) -->
+        <section id="looks" class="app-view" hidden>
+          <div class="view-head">
+            <div class="view-head-main">
+              <h1>设置</h1>
+            </div>
+          </div>
+          <div class="settings-grid">
+            <section class="group">
+              <div class="line manage-top">
+                <h2>服务管理</h2>
+                <div id="manageActions" hidden>
+                  <button type="button" id="manageAdd">＋ 添加 VPS</button>
+                  <button type="button" id="manageJms">＋ 添加 JMS</button>
+                </div>
+              </div>
+              <div id="readOnlyNote" hidden></div>
+              <div id="manage" hidden></div>
+            </section>
+
+            <section class="group" id="subPolicyCard" hidden>
+              <div class="line manage-top">
+                <h2>订阅默认策略</h2>
+                <button type="button" id="settingsOpenTpl" class="sub-btn-ghost">YAML 模板</button>
+              </div>
+              <div class="policy-setting-row">
+                <div>
+                  <strong>VPS 异常联动</strong>
+                  <p class="sub-muted">离线或流量耗尽时的默认导出处理</p>
+                </div>
+                <div id="subGlobalPolicy" class="sub-seg" role="radiogroup" aria-label="VPS 异常联动策略">
+                  <button type="button" role="radio" data-policy="demote" aria-checked="true">沉底</button>
+                  <button type="button" role="radio" data-policy="keep" aria-checked="false">保持</button>
+                  <button type="button" role="radio" data-policy="exclude" aria-checked="false">排除</button>
+                </div>
+              </div>
+              <div id="subSettingsSummary" class="sub-telemetry"></div>
+            </section>
+          </div>
+
+          <section class="group theme-gallery-group">
+            <div class="theme-gallery-head">
+              <h2 id="looks-title">界面风格</h2>
+              <span class="sub-muted">10 套内置主题 · 即选即用</span>
+            </div>
+
+            <div class="theme-tier-label">旗舰主题</div>
+            <div class="styles-flagship" role="group" aria-labelledby="looks-title">
+              <button type="button" class="theme-card" data-look="glass">
+                <span class="theme-thumb thumb-glass" aria-hidden="true">
+                  <i class="t-bar"></i><i class="t-row"><b></b><b></b></i>
+                </span>
+                <span class="theme-info"><strong>液态玻璃</strong><small>默认 · 浅色通透毛玻璃</small></span>
+              </button>
+              <button type="button" class="theme-card" data-look="obsidian">
+                <span class="theme-thumb thumb-obsidian" aria-hidden="true">
+                  <i class="t-side"></i><i class="t-main"><b></b><b></b></i>
+                </span>
+                <span class="theme-info"><strong>暗夜曜石</strong><small>左侧导览 · 深邃柔光</small></span>
+              </button>
+              <button type="button" class="theme-card" data-look="swiss">
+                <span class="theme-thumb thumb-swiss" aria-hidden="true">
+                  <i class="t-bar"></i><i class="t-grid"><b></b><b></b></i>
+                </span>
+                <span class="theme-info"><strong>瑞士精密</strong><small>建筑网格 · 极简线条</small></span>
+              </button>
+            </div>
+
+            <div class="theme-tier-label">经典主题</div>
+            <div class="styles styles-classic" role="group" aria-label="经典主题">
+              <button type="button" data-look="classic"><span aria-hidden="true">◫</span>卡片</button>
+              <button type="button" data-look="terminal"><span aria-hidden="true">▥</span>终端</button>
+              <button type="button" data-look="ascii"><span aria-hidden="true">[#]</span>ASCII</button>
+              <button type="button" data-look="activity"><span aria-hidden="true">⌁</span>活动监视器</button>
+              <button type="button" data-look="noc"><span aria-hidden="true">⠿</span>机房监控墙</button>
+              <button type="button" data-look="ink"><span aria-hidden="true">Aa</span>电子墨水</button>
+              <button type="button" data-look="pixel"><span aria-hidden="true">▟</span>复古掌机</button>
+            </div>
+          </section>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="modal" aria-labelledby="title">
+    <header>
+      <div id="title"></div>
+      <button type="button" id="edit" hidden>编辑服务</button>
+      <button type="button" id="close">关闭</button>
+    </header>
+    <div id="detail"></div>
+  </dialog>
+
+  <dialog id="tplDrawer" class="code-drawer" aria-labelledby="tplDrawerTitle">
+    <header class="drawer-head">
+      <div>
+        <div id="tplDrawerTitle">Clash / Mihomo 模板</div>
+        <p class="sub-muted">占位符 <code>{{PROXIES}}</code> · <code>{{PROXY_NAMES}}</code> · <code>{{CUSTOM_NAMES}}</code> · <code>{{UPSTREAM_NAMES}}</code></p>
+      </div>
+      <div class="drawer-head-right">
+        <span id="subTplStatus" class="sub-status ok"><span class="sub-dot ok"></span>语法有效</span>
+        <button type="button" id="tplDrawerClose" class="sub-btn-text">关闭</button>
+      </div>
+    </header>
+    <div class="drawer-body">
+      <textarea id="subTemplateInput" class="sub-code drawer-code" spellcheck="false" autocomplete="off" aria-label="Mihomo YAML 模板"></textarea>
+      <div id="subTplWarnings" class="sub-inline-note" hidden></div>
+    </div>
+    <footer class="drawer-foot">
+      <button type="button" id="subTplReset" class="sub-btn-text">恢复默认模板</button>
+      <div class="sub-tpl-right">
+        <button type="button" id="subTplValidate" class="sub-btn-ghost">校验语法</button>
+        <button type="button" id="subTplSave" class="sub-btn-primary">保存模板</button>
+      </div>
+    </footer>
+  </dialog>
+
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

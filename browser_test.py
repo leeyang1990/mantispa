@@ -1,0 +1,387 @@
+"""Optional offline UI regression. All page requests use in-memory responses."""
+from pathlib import Path
+from urllib.parse import urlsplit
+import os
+
+import accounting
+from playwright.sync_api import sync_playwright
+
+STATIC = Path(__file__).resolve().parent / 'static'
+LOOKS = ('glass', 'obsidian', 'swiss', 'classic', 'activity', 'noc', 'ink', 'pixel', 'ascii', 'terminal')
+
+
+def sample_view(read_only):
+    now = 1000000000
+    card = dict(id='example', kind='vps', name='示例主机', keys=[], mode='metered',
+                push=True, day=1, zone='UTC', direction='both', limit=0, meta={})
+    metered = dict(card, id='meter', name='按量主机', keys=['meter'], limit=100,
+                   push=False, probe=True)
+    unmetered = dict(card, id='free', name='不限量主机', unlimited=True)
+    nodes = ['s1','s2','s3','s4','s5','s801']
+    sub = dict(id='sub', name='示例订阅', kind='jms', meta={}, keys=nodes, day=1)
+    rows = [dict(at=now-60*(29-i), route='tunnel', values={k:i+1 for k in nodes+['meter']}) for i in range(30)]
+    rows[-1]['values']['s1'] = 'timeout'
+    rows[-2]['values']['meter'] = 'failed'
+    sample = dict(at=now-500, cpu_cores=2, mem_total=2**30, mem=60, disk=12, uptime=1800)
+    hosts = {'meter':dict(sample=sample, used=15*2**30, error='timeout', rates={'cpu':25},
+                          timeouts=4, attempted=now-10),
+             'free':dict(sample=dict(sample,at=now))}
+    subs = {'sub':dict(at=now, used=2000000000, limit=8000000000)}
+    view = accounting.describe(dict(hosts=hosts, subscriptions=subs, history=rows),
+                               [dict(card=item) for item in (card,metered,unmetered,sub)], now, 'test')
+    view.update(readOnly=read_only, revision=0)
+    return view
+
+
+def exercise(browser, read_only):
+    session = False
+    disconnected = False
+    errors = []
+    view = sample_view(read_only)
+
+    def serve(route):
+        nonlocal session
+        path = urlsplit(route.request.url).path
+        assets = {'/':'index.html', '/app.js':'app.js', '/site.css':'site.css'}
+        if path in assets:
+            route.fulfill(path=STATIC / assets[path])
+        elif path == '/gate/status':
+            if disconnected:
+                route.abort()
+            else:
+                route.fulfill(status=200 if session else 401, json=view if session else {})
+        elif path == '/gate/sources' and session and not read_only:
+            route.fulfill(json={'sources':[],'invalid':0})
+        elif path == '/gate/subs' and session and not read_only:
+            stats = {'totalCount':0,'customCount':0,'upstreamCount':0,'demotedCount':0,'excludedCount':0,'surgeSkippedCount':0,'fallbackActive':False,'fallbackReason':'','compiledAt':1000000000,'compileMs':0.1}
+            route.fulfill(json={
+                'revision':0,'policy':'demote','tokenMask':'••••••••••••','tokenRotatedAt':1000000000,
+                'nodes':[],'upstreams':[],'preview':[],'stats':stats,'compileMs':0.1,
+                'subscriptions':[{
+                    'id':'default','name':'我的VPS','enabled':True,'tokenMask':'••••••••••••','tokenRotatedAt':1000000000,
+                    'scope':'all','nodeIds':[],'upstreamIds':[],'autoIncludeNew':True,'orderMode':'global','customOrder':[],
+                    'policy':'demote','useGlobalTemplate':True,'template':'','preview':[],'stats':stats,
+                }],
+                'template':'proxies:\n  {{PROXIES}}\n','vpsOptions':[],
+            })
+        elif path in ('/gate/login', '/gate/logout'):
+            session = path == '/gate/login'
+            route.fulfill(json={})
+        elif path == '/favicon.ico':
+            route.fulfill(status=204)
+        else:
+            errors.append('unexpected request')
+            route.abort()
+
+    context = browser.new_context(has_touch=read_only, is_mobile=read_only,
+                                  service_workers='block')
+    context.route('**/*', serve)
+    page = context.new_page()
+    page.set_default_timeout(4000)
+    page.on('pageerror', lambda _: errors.append('page error'))
+    find = page.locator
+    press = page.tap if read_only else page.click
+    page.goto('http://monitor.invalid/')
+    page.evaluate("localStorage.setItem('monitor-look','terminal')")
+    page.reload()
+
+    def sign_in(expected):
+        page.wait_for_selector('#password')
+        assert find('#login input').count() == 1
+        assert not find('#settings').is_visible() and not find('#looks').is_visible()
+        assert not find('#login select, #preset, #theme').count()
+        assert find('html').get_attribute('data-theme') is None
+        page.fill('#password', 'offline')
+        page.press('#password', 'Enter')
+        if page.url.endswith('#settings'):
+            page.wait_for_selector('#back')
+            press('#back')
+        page.wait_for_selector('article')
+        assert find('html').get_attribute('data-theme') == expected
+        assert find('#add').is_visible() == (not read_only)
+
+    sign_in('terminal')
+    sizes = [(820,1180), (1180,820), (390,844), (320,640)] if read_only else [(1280,720),(320,640)]
+    for width, height in sizes:
+        page.set_viewport_size(dict(width=width, height=height))
+        for style in LOOKS:
+            press('#settings')
+            page.wait_for_selector('#looks')
+            assert page.url.endswith('#settings')
+            assert find('#settings').get_attribute('aria-expanded') == 'true'
+            assert find('[data-look]').count() == len(LOOKS)
+            assert find('#manage').is_visible() != read_only
+            assert find('#readOnlyNote').is_visible() == read_only
+            if read_only:
+                assert not find('#readOnlyNote a').count()
+            assert page.evaluate("""() => {
+                const r = document.getElementById('looks').getBoundingClientRect();
+                return r.left >= 0 && r.right <= innerWidth &&
+                       document.documentElement.scrollWidth <= innerWidth;
+            }""")
+            press('[data-look=' + style + ']')
+            assert not find('#looks').is_visible()
+            assert find('html').get_attribute('data-theme') == style
+            assert page.evaluate("localStorage.getItem('monitor-look')") == style
+            page.reload()
+            page.wait_for_selector('article')
+            assert find('html').get_attribute('data-theme') == style
+            assert find('[data-look][aria-pressed=true]').get_attribute('data-look') == style
+            assert find('article').count() == 4
+            assert find('#example .qvalue').text_content().strip() == '未设额度'
+            assert '不限流量' in find('#free .qvalue').inner_text()
+            assert find('article .state').all_inner_texts()==['待接入','离线','在线','已同步']
+            assert '上次数据' in find('#meter .sampletime').inner_text()
+            assert find('#meter').get_attribute('aria-label')=='按量主机 离线 详情'
+            assert find('#meter .state').evaluate("""el => {
+                const r=el.getBoundingClientRect(), n=el.previousElementSibling.getBoundingClientRect();
+                return r.left>=n.right-1 && r.top<n.bottom && r.bottom>n.top && r.right<=innerWidth;
+            }""")
+            assert '已过期' in find('#meter .qtitle').inner_text()
+            assert '85.00' in find('#meter .qvalue').inner_text()
+            assert find('#sub .node').count() == 6
+            assert '不能代表远端' in find('#origin').inner_text()
+            assert '隧道建连' in find('#meter .tcp-name').inner_text()
+            assert not find('#sub .node.best').count()
+            assert '超时' in find('#sub .node').first.inner_text()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            if not read_only:
+                press('#settings')
+                page.wait_for_selector('#manageAdd')
+                assert find('.services li').count()==4
+                press('[data-edit=example]')
+                assert find('#serviceName').input_value()=='示例主机'
+                assert find('#mode').is_visible()
+                press('[data-cancel]')
+                press('[data-remove=example]')
+                assert find('#confirm').is_visible()
+                press('[data-cancel]')
+                press('#manageAdd')
+                page.select_option('#source','tcp')
+                assert find('[name=tcp]').is_visible()
+                press('[data-kind=jms]')
+                assert find('input[name=counter]').is_visible() and find('#save').is_enabled()
+                assert find('#serviceForm [type=password]').count()==7
+                press('[data-cancel]')
+                press('#back')
+            press('#meter .name')
+            assert find('#detail .state').inner_text()=='离线'
+            reason=find('#detail .presence').inner_text()
+            assert all(text in reason for text in ('连续 4 次超时','最近成功','无法判断主机是否关机'))
+            if width in (1280, 820):
+                assert find('#detail .charts').is_visible()
+                press('#detail [data-history]')
+                assert find('#raw tbody tr').count() == 30
+                assert '失败' in find('#raw tbody').text_content()
+                assert find('#detail .comparison.focus').is_visible()
+                assert find('#raw').evaluate('el => el.open') == (style == 'terminal')
+                press('#raw summary')
+                page.evaluate('poll()')
+                assert find('#raw').evaluate('el => el.open') == (style != 'terminal')
+                press('#close')
+                assert find('#detail .charts').is_visible()
+                press('#close')
+                press('#sub [data-history]')
+                assert find('.series-list .comparison').count() == 6
+                assert '15.00' in find('.series-list .comparison').first.inner_text()
+                assert '超时' in find('#raw tbody').text_content()
+            press('#close')
+        press('#example .name')
+        assert find('#edit').is_visible() == (not read_only)
+        assert find('#install').is_visible() == (not read_only)
+        assert find('#remove').is_visible() == (not read_only)
+        press('#close')
+        press('#logout')
+        page.wait_for_selector('#password')
+        page.wait_for_load_state('networkidle')
+        assert not session
+        sign_in('terminal')
+
+    press('#meter .name')
+    disconnected = True
+    page.evaluate('poll()')
+    assert find('article .state').all_inner_texts()==['状态未知']*4
+    assert '断开连接' in find('#detail .presence').inner_text()
+    assert find('#warning').is_visible()
+    disconnected = False
+    view['hosts']['meter'].update(error=None, stale=False,at=view['now'],
+                                  presence=view['hosts']['free']['presence'])
+    view['quotas']['meter'].update(stale=False, used=102*2**30)
+    view['quotas']['sub'].update(stale=True, expired=True)
+    page.evaluate('poll()')
+    assert '在线' in find('#meter .state').inner_text()
+    assert find('#detail .state').inner_text()=='在线'
+    assert '关机' not in find('#detail .presence').inner_text()
+    assert not find('#warning').is_visible()
+    # The same open detail must follow the card through a loss and recovery.
+    now=view['now']
+    card=view['cards'][1]
+    for age,error,count,peers,label,reason in [
+        (30,'timeout',1,{'free'},'在线 · 重试','宽限期'),
+        (120,'timeout',4,set(),'状态未知','无法排除面板断网'),
+        (120,'timeout',4,{'free'},'离线','连续 4 次超时'),
+        (120,'denied',0,{'free'},'采集异常','访问被拒绝'),
+        (0,None,0,{'free'},'在线','有效主机样本'),
+    ]:
+        state=dict(sample=dict(at=now-age),error=error,attempted=now,timeouts=count)
+        view['hosts']['meter'].update(accounting.host_info(state, now),
+            presence=accounting.presence(card,state,now,peers,None))
+        page.evaluate('poll()')
+        assert find('#meter .state').inner_text()==label
+        assert find('#detail .state').inner_text()==label
+        assert reason in find('#detail .presence').inner_text()
+    press('#close')
+    assert '已过期' not in find('#meter .qtitle').inner_text()
+    assert '超出 2.00 GiB' in find('#meter .qvalue').inner_text()
+    assert '跨期失效' in find('#sub .qvalue').inner_text()
+
+    page.press('#settings', 'Enter')
+    page.wait_for_selector('#looks')
+    page.press('[data-look=ascii]', 'Enter')
+    assert find('html').get_attribute('data-theme') == 'ascii'
+    press('#settings')
+    page.wait_for_selector('#looks')
+    page.keyboard.press('Escape')
+    assert not find('#looks').is_visible()
+    press('#settings')
+    page.reload()
+    page.wait_for_selector('#looks')
+    session = False
+    page.evaluate('poll()')
+    page.wait_for_selector('#password')
+    assert not find('#looks').is_visible()
+    sign_in('ascii')
+    assert not errors, errors
+    context.close()
+
+
+def management(browser):
+    """Exercise real HTTP storage in an empty installation, with no scheduler."""
+    import json
+    import secrets
+    import tempfile
+    import threading
+    from unittest.mock import patch
+    import access
+    import monitor
+    import server
+    import sources
+
+    with tempfile.TemporaryDirectory() as path:
+        root=Path(path)
+        private=root/'private'
+        private.mkdir(mode=0o700)
+        password=secrets.token_urlsafe(24)
+        (private/'password').write_text(password)
+        (private/'password').chmod(0o600)
+        with patch.object(sources,'CONFIG',private), patch.object(access,'CONFIG',private), \
+                patch.object(monitor,'STATE',root/'state'), \
+                server.Server(('127.0.0.1',0),server.Handler) as httpd:
+            context=browser.new_context(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
+            page=context.new_page()
+            page.set_default_timeout(5000)
+            httpd.monitor=monitor.Monitor('test')
+            httpd.gate=access.Access()
+            threading.Thread(target=httpd.serve_forever,args=(0.05,),daemon=True).start()
+            base='http://127.0.0.1:'+str(httpd.server_port)
+            tap,fill,find=page.tap,page.fill,page.locator
+            def login(settings=False):
+                page.goto(base+('/#settings' if settings else '/'))
+                page.wait_for_selector('#password')
+                fill('#password',password)
+                page.press('#password','Enter')
+                page.wait_for_selector('#manageAdd' if settings else '#firstAdd')
+            def restart():
+                page.goto('about:blank')
+                httpd.monitor.close()
+                httpd.monitor=monitor.Monitor('test')
+                httpd.gate=access.Access()
+                login(True)
+            def save():
+                tap('#save')
+                page.wait_for_selector('#save',state='hidden')
+            try:
+                for path in ('status','sources'):
+                    assert context.request.get(base+'/gate/'+path).status==401
+                assert context.request.post(base+'/gate/services',data={},headers={'Origin':base}).status==401
+                login()
+                tap('#firstAdd')
+                fill('#serviceName','主机 A')
+                save()
+                tap('[data-done]')
+                tap('#settings')
+                tap('[data-edit]')
+                fill('#serviceName','主机 B')
+                page.select_option('#mode','limit')
+                fill('[name=limit]','50')
+                fill('[name=day]','7')
+                save()
+                page.reload()
+                tap('#manageJms')
+                fill('#serviceName','订阅')
+                profile=json.loads((STATIC.parent/'examples/jms.json.example').read_bytes())
+                fill('[name=counter]',profile['counter'])
+                for key,node in profile['nodes'].items():
+                    fill('[name='+key+']',node['ip']+':'+str(node['port']))
+                save()
+                tap('#manageAdd')
+                page.select_option('#source','tcp')
+                fill('#serviceName','端口')
+                fill('[name=tcp]','192.0.2.1:8443')
+                save()
+                restart()
+                assert find('.services li').count()==3
+                assert '主机 B' in find('.services').inner_text()
+                result=context.request.get(base+'/gate/status').text()
+                assert 'getbwcounter' not in result and '192.0.2' not in result
+                cards=json.loads(result)['cards']
+                assert cards[0]['limit']==50 and cards[0]['day']==7
+                assert cards[1]['kind']=='jms' and cards[2]['tcpOnly']
+                tap('#back')
+                assert find('article .state').all_inner_texts()==['待接入','待同步','仅 TCP']
+                tap('#settings')
+                find('[data-edit]').nth(1).tap()
+                tap('.options summary')
+                assert not find('[name=counter]').input_value()
+                fill('[name=s1]','192.0.2.55:8443')
+                fill('[name=day]','8')
+                save()
+                find('[data-edit]').last.tap()
+                assert not find('[name=tcp]').input_value()
+                fill('[name=tcp]','192.0.2.1:443')
+                save()
+                restart()
+                assert ('192.0.2.55',8443) in httpd.monitor.tcp.values()
+                assert ('192.0.2.1',443) in httpd.monitor.tcp.values()
+                assert httpd.monitor.view()['cards'][1]['day']==8
+                for n in range(3,0,-1):
+                    find('[data-remove]').last.tap()
+                    tap('[data-cancel]')
+                    assert find('.services li').count()==n
+                    find('[data-remove]').last.tap()
+                    tap('#confirm')
+                    page.wait_for_selector('#confirm',state='hidden')
+                restart()
+                assert not find('.services li').count()
+                tap('#back')
+                page.wait_for_selector('#firstAdd')
+                assert httpd.monitor.view()['cards']==[]
+            finally:
+                context.close()
+                httpd.shutdown()
+                httpd.monitor.close()
+
+
+
+if __name__ == '__main__':
+    with sync_playwright() as pw:
+        channel = os.environ.get('BROWSER_CHANNEL')
+        browser = pw.webkit.launch() if channel == 'webkit' else pw.chromium.launch(channel=channel)
+        try:
+            management(browser)
+            print('empty installation, VPS, TCP and JMS configuration OK',flush=True)
+            for read_only in (False, True):
+                exercise(browser, read_only)
+                print('read-only touch' if read_only else 'desktop', 'OK')
+        finally:
+            browser.close()

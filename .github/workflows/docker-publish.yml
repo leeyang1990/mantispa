@@ -1,0 +1,161 @@
+name: CI & Docker Hub Publish
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Unit Tests, Syntax & Sanitization Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install optional YAML test dependency
+        run: python3 -m pip install --no-cache-dir pyyaml
+
+      - name: Run unit and integration test suite
+        run: python3 -B -Werror::ResourceWarning -m unittest -v
+
+      - name: Check frontend JavaScript syntax
+        run: node --check static/app.js
+
+      - name: Run sanitization and secret-leak audit
+        run: python3 -B scripts/check_sanitized.py
+
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
+
+  docker:
+    name: Build, Smoke Test & Publish Multi-Arch Image
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build single-arch image for container smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: local/vps-monitor:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run isolated container smoke test (non-root UID, HTTP 200, auth & read-only FS)
+        run: |
+          python3 -B test_container.py local/vps-monitor:ci
+          cid=$(docker run --detach --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --pids-limit 64 \
+            --tmpfs /private:rw,uid=99,gid=100,mode=0700 \
+            --tmpfs /state:rw,uid=99,gid=100,mode=0700 \
+            local/vps-monitor:ci \
+            python -B -c "from pathlib import Path; import os, secrets, sys; Path('/private/password').write_text(secrets.token_urlsafe(24)); Path('/private/password').chmod(0o600); os.execv(sys.executable, [sys.executable, '-B', 'server.py'])")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 15); do
+            if docker exec "$cid" python -B -c "import http.client, os; assert os.getuid() == 99; c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3); c.request('GET','/'); assert c.getresponse().status==200; c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3); c.request('GET','/health'); assert c.getresponse().status==200; c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3); c.request('GET','/gate/status'); assert c.getresponse().status==401; print('Smoke check OK: uid=99, /=200, /health=200, /gate/status=401')"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Container smoke test timed out"
+          exit 1
+
+      - name: Check Docker Hub push eligibility
+        id: eligibility
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "can_push=false" >> "$GITHUB_OUTPUT"
+            echo "reason=pull_request" >> "$GITHUB_OUTPUT"
+          elif [ -z "${DOCKERHUB_USERNAME:-}" ] || [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+            echo "can_push=false" >> "$GITHUB_OUTPUT"
+            echo "reason=missing_secrets" >> "$GITHUB_OUTPUT"
+          else
+            echo "can_push=true" >> "$GITHUB_OUTPUT"
+            echo "reason=ready" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to Docker Hub
+        if: steps.eligibility.outputs.can_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Resolve image tags
+        if: steps.eligibility.outputs.can_push == 'true'
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          REPO="${DOCKERHUB_USERNAME}/vps-monitor"
+          TAGS="${REPO}:latest
+          ${REPO}:sha-${SHORT_SHA}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            TAGS="${TAGS}
+          ${REPO}:${TAG_NAME}"
+          fi
+          {
+            echo "tags<<EOF"
+            echo "$TAGS" | sed 's/^[[:space:]]*//'
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build & push multi-arch image to Docker Hub
+        if: steps.eligibility.outputs.can_push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+          sbom: false
+
+      - name: Publish summary
+        run: |
+          if [ "${{ steps.eligibility.outputs.can_push }}" = "true" ]; then
+            echo "### Docker Hub Multi-Arch Publish Succeeded" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Platforms: \`linux/amd64, linux/arm64\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Image: \`\${DOCKERHUB_USERNAME}/vps-monitor\`" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.eligibility.outputs.reason }}" = "missing_secrets" ]; then
+            echo "### Smoke Test Passed (Docker Hub Push Skipped — Secrets Not Configured)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Add repository secrets \`DOCKERHUB_USERNAME\` and \`DOCKERHUB_TOKEN\`, then trigger **CI & Docker Hub Publish** via \`workflow_dispatch\` to push multi-arch images." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Pull Request Build & Smoke Test Passed" >> "$GITHUB_STEP_SUMMARY"
+          fi

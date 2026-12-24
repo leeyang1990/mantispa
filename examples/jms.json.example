@@ -1,0 +1,36 @@
+{
+  "kind": "jms",
+  "name": "示例订阅",
+  "meta": {
+    "package": "示例套餐 · 六节点"
+  },
+  "counter_host": "counter.example.invalid",
+  "counter": "https://counter.example.invalid/members/getbwcounter.php?service=0&id=REPLACE",
+  "day": 7,
+  "nodes": {
+    "s1": {
+      "ip": "192.0.2.20",
+      "port": 8443
+    },
+    "s2": {
+      "ip": "192.0.2.21",
+      "port": 8443
+    },
+    "s3": {
+      "ip": "192.0.2.22",
+      "port": 8443
+    },
+    "s4": {
+      "ip": "192.0.2.23",
+      "port": 8443
+    },
+    "s5": {
+      "ip": "192.0.2.24",
+      "port": 8443
+    },
+    "s801": {
+      "ip": "192.0.2.25",
+      "port": 8443
+    }
+  }
+}

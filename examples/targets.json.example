@@ -1,0 +1,17 @@
+{
+  "bandwagon": {
+    "enabled": true,
+    "ip": "192.0.2.10",
+    "port": 22
+  },
+  "huanacloud": {
+    "enabled": true,
+    "ip": "192.0.2.11",
+    "port": 22
+  },
+  "dmit": {
+    "enabled": true,
+    "ip": "192.0.2.12",
+    "port": 22
+  }
+}

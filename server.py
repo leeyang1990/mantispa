@@ -1,0 +1,315 @@
+"""Loopback preview or a container with a loopback-only published port."""
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import threading
+from urllib.parse import parse_qs, urlsplit
+
+import access
+import catalog
+import enrollment
+from monitor import Monitor
+import sub_parser
+import subscriptions
+
+PORT = 8080
+STATIC = Path(__file__).resolve().parent/'static'
+FILES = {'/': ('index.html', 'text/html'), '/site.css': ('site.css', 'text/css'),
+         '/app.js': ('app.js', 'text/javascript')}
+COOKIE = 'vm_gate_8080'
+_SUBS_INIT_LOCK = threading.Lock()
+SUB_MAX_BODY = 72000
+
+
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass  # Never print request headers, endpoints or upstream exceptions.
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        sock.settimeout(8)
+        return sock, addr
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'Monitor'
+    sys_version = ''
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, obj=None, mime='application/json', cookie=None):
+        body = obj if isinstance(obj, bytes) else json.dumps(obj or {}).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', mime+'; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'private, no-store')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; "
+                         "style-src 'self'; connect-src 'self'; base-uri 'none'; "
+                         "form-action 'none'; frame-ancestors 'none'")
+        if cookie is not None:
+            age = access.LIFETIME if cookie else 0
+            self.send_header('Set-Cookie', f'{COOKIE}={cookie}; Path=/gate/; '
+                             f'Max-Age={age}; HttpOnly; SameSite=Strict')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allowed(self):
+        host = self.headers.get('Host')
+        port = self.server.server_port
+        if host not in (f'127.0.0.1:{port}', f'localhost:{port}'):
+            return False
+        origin = self.headers.get('Origin')
+        if origin or self.command == 'POST':
+            return origin == 'http://'+host
+        return self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin') or self.path=='/'
+
+    def token(self):
+        c = SimpleCookie(self.headers.get('Cookie',''))
+        return c[COOKIE].value if COOKIE in c else ''
+
+    def get_subs(self):
+        subs = getattr(self.server, 'subs', None)
+        if subs is None:
+            with _SUBS_INIT_LOCK:
+                subs = getattr(self.server, 'subs', None)
+                if subs is None:
+                    mon = getattr(self.server, 'monitor', None)
+                    state_dir = getattr(mon, 'state_dir', None)
+                    subs = subscriptions.SubscriptionManager(state_dir=state_dir)
+                    if mon is not None:
+                        try:
+                            subs.update_health(subscriptions.health_from_monitor_view(mon.view()))
+                            mon.health_listener = subs.update_health
+                        except Exception:
+                            pass
+                    self.server.subs = subs
+        return subs
+
+    def current_vps_options(self):
+        mon = getattr(self.server, 'monitor', None)
+        if mon is None:
+            return []
+        try:
+            health = subscriptions.health_from_monitor_view(mon.view())
+            subs = self.get_subs()
+            if subs is not None:
+                subs.update_health(health)
+            return [
+                {'id': v['id'], 'name': v['name'], 'status': v['status'], 'quotaExhausted': v['quotaExhausted']}
+                for v in health.values()
+            ]
+        except Exception:
+            return []
+
+    def export_origin(self):
+        pub = enrollment.public_url()
+        if pub.startswith('https://'):
+            return pub
+        host = self.headers.get('Host')
+        if host:
+            return 'http://' + host
+        return f'http://127.0.0.1:{self.server.server_port}'
+
+    def reply_sub(self, status, body, mime, filename=''):
+        self.send_response(status)
+        self.send_header('Content-Type', mime + '; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        self.send_header('Pragma', 'no-cache')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        if status == 200 and filename:
+            self.send_header('Content-Disposition', f'inline; filename="{filename}"')
+            self.send_header('Profile-Update-Interval', '1')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if path == '/health' and not parsed.query and self.client_address[0] == '127.0.0.1':
+            return self.reply(200)
+        if path == '/probe/agent.py' and not parsed.query:
+            return self.reply(200, enrollment.script(), 'text/plain')
+        if path.startswith('/sub/'):
+            provided = path[5:]
+            if '/' in provided:
+                return self.reply_sub(403, b'Forbidden\n', 'text/plain')
+            subs = self.get_subs()
+            qs = parse_qs(parsed.query, keep_blank_values=False)
+            client_param = (qs.get('client') or qs.get('target') or [''])[0]
+            peer = self.client_address[0]
+            if os.environ.get('MONITOR_TRUST_PROXY') == '1':
+                peer = self.headers.get('X-Real-IP', '') or peer
+            status, body, mime, filename = subs.export(
+                provided,
+                client_param=client_param,
+                user_agent=self.headers.get('User-Agent', ''),
+                client_ip=peer,
+            )
+            return self.reply_sub(status, body, mime, filename)
+        if not self.allowed():
+            return self.reply(403)
+        if self.path in FILES:
+            name, mime = FILES[self.path]
+            return self.reply(200, (STATIC/name).read_bytes(), mime)
+        if self.path not in ('/gate/status', '/gate/sources', '/gate/subs'):
+            return self.reply(404)
+        if not self.server.gate.current(self.token()):
+            return self.reply(401)
+        if self.path == '/gate/subs':
+            try:
+                subs = self.get_subs()
+                return self.reply(200, subs.overview(vps_options=self.current_vps_options()))
+            except OSError:
+                return self.reply(503, {'error': '订阅存储不可用，请检查服务端文件权限'})
+        if self.path == '/gate/sources':
+            try:
+                return self.reply(200,self.server.monitor.choices())
+            except Exception:
+                return self.reply(503,{'error':'暂时无法读取采集来源'})
+        return self.reply(200,self.server.monitor.view())
+
+    def do_POST(self):
+        if self.path in ('/probe/enroll','/probe/report'):
+            size=self.headers.get('Content-Length','')
+            auth=self.headers.get('Authorization','')
+            if (not auth.startswith('Bearer ') or len(auth)!=50 or not size.isdigit()
+                    or len(size)>4 or not 1<=int(size)<=8192 or self.headers.get('Transfer-Encoding')
+                    or self.headers.get_content_type()!='application/json'):
+                return self.reply(403)
+            try:
+                body=json.loads(self.rfile.read(int(size)))
+                peer=self.client_address[0]
+                if os.environ.get('MONITOR_TRUST_PROXY')=='1':
+                    peer=self.headers.get('X-Real-IP','')
+                self.server.monitor.receive(self.path.split('/')[-1],auth[7:],body,peer)
+            except Exception:
+                return self.reply(403)
+            return self.reply(200)
+        if not self.allowed():
+            return self.reply(403)
+        token = self.token()
+        if self.path == '/gate/logout':
+            self.server.gate.revoke(token)
+            return self.reply(200, cookie='')
+        if self.path in ('/gate/services','/gate/install'):
+            if not self.server.gate.current(token):
+                return self.reply(401)
+            size=self.headers.get('Content-Length','')
+            if (self.headers.get_content_type()!='application/json' or not size.isdigit()
+                    or len(size)>4 or not 1<=int(size)<=2048 or self.headers.get('Transfer-Encoding')):
+                return self.reply(400,{'error':'请求无效'})
+            try:
+                body=json.loads(self.rfile.read(int(size)))
+                if self.path=='/gate/install':
+                    return self.reply(200,{'command':self.server.monitor.issue(body['id'])})
+                changed=self.server.monitor.change(body)
+            except catalog.Invalid as e:
+                return self.reply(409,{'error':str(e)})
+            except (ValueError,TypeError,KeyError,RecursionError):
+                return self.reply(400,{'error':'服务信息无效'})
+            except OSError:
+                return self.reply(503,{'error':'保存失败，请检查服务端文件权限'})
+            return self.reply(200,dict(self.server.monitor.view(),changed=changed))
+        if self.path.startswith('/gate/subs/'):
+            if not self.server.gate.current(token):
+                return self.reply(401)
+            sub_action = self.path[len('/gate/subs/'):]
+            if sub_action not in ('nodes', 'upstreams', 'profiles', 'settings', 'validate-template', 'export-url', 'rotate-token'):
+                return self.reply(404)
+            size = self.headers.get('Content-Length', '')
+            if (self.headers.get_content_type() != 'application/json' or not size.isdigit()
+                    or len(size) > 6 or not 1 <= int(size) <= SUB_MAX_BODY
+                    or self.headers.get('Transfer-Encoding')):
+                return self.reply(400, {'error': '请求无效'})
+            try:
+                body = json.loads(self.rfile.read(int(size)))
+                if not isinstance(body, dict):
+                    return self.reply(400, {'error': '请求内容无效'})
+                subs = self.get_subs()
+                if sub_action == 'validate-template':
+                    try:
+                        warnings = sub_parser.validate_yaml_template(body.get('template', ''))
+                        return self.reply(200, {'ok': True, 'warnings': warnings})
+                    except sub_parser.ParseError as e:
+                        return self.reply(200, {'ok': False, 'error': str(e)})
+                if sub_action == 'export-url':
+                    return self.reply(200, subs.export_url(
+                        self.export_origin(),
+                        body.get('client', 'shadowrocket'),
+                        sub_id=body.get('subId') or None,
+                    ))
+                vps_opts = self.current_vps_options()
+                if sub_action == 'rotate-token':
+                    return self.reply(200, subs.rotate_token(
+                        confirm=body.get('confirm'),
+                        sub_id=body.get('subId') or None,
+                        vps_options=vps_opts,
+                    ))
+                if sub_action == 'profiles':
+                    return self.reply(200, subs.mutate_profile(body, vps_options=vps_opts))
+                if sub_action == 'nodes':
+                    return self.reply(200, subs.mutate_node(body, vps_options=vps_opts))
+                if sub_action == 'upstreams':
+                    return self.reply(200, subs.mutate_upstream(body, vps_options=vps_opts))
+                if sub_action == 'settings':
+                    return self.reply(200, subs.update_settings(body, vps_options=vps_opts))
+            except subscriptions.SubError as e:
+                return self.reply(e.status, {'error': str(e)})
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return self.reply(400, {'error': '提交参数无效'})
+            except OSError:
+                return self.reply(503, {'error': '保存失败，请检查服务端文件权限'})
+        if self.path != '/gate/login':
+            return self.reply(404)
+        length = self.headers.get('Content-Length','')
+        if (self.headers.get_content_type() != 'text/plain' or not length.isdigit()
+                or len(length)>3 or int(length)>128 or self.headers.get('Transfer-Encoding')):
+            return self.reply(400)
+        status, session = self.server.gate.login(self.rfile.read(int(length)))
+        if session:
+            self.server.gate.revoke(token)
+        return self.reply(status, cookie=session)
+
+
+def main():
+    os.umask(0o077)
+    container = os.getenv('MONITOR_CONTAINER') == '1'
+    addr = '0.0.0.0' if container else '127.0.0.1'
+    with Server((addr, PORT), Handler) as httpd:
+        enrollment.public_url()
+        httpd.gate = access.Access()
+        monitor = Monitor('容器' if container else '本机 Mac' if sys.platform=='darwin' else '本机')
+        subs = subscriptions.SubscriptionManager(state_dir=monitor.state_dir)
+        subs.update_health(subscriptions.health_from_monitor_view(monitor.view()))
+        monitor.health_listener = subs.update_health
+        httpd.monitor = monitor
+        httpd.subs = subs
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        try:
+            monitor.thread.start()
+            subs.start()
+            httpd.serve_forever()
+        finally:
+            subs.close()
+            monitor.close()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        sys.exit('启动失败，请检查端口、私有配置、目录权限及是否已有采集进程。')

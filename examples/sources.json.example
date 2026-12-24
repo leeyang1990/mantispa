@@ -1,0 +1,47 @@
+{
+  "ssh_user": "monitor_read",
+  "counter_host": "counter.example.invalid",
+  "counter": "https://counter.example.invalid/members/getbwcounter.php?service=0&id=REPLACE",
+  "dmit_gib": 256,
+  "dmit_day": 5,
+  "jms_day": 7,
+  "huanacloud_mbps": 10,
+  "tcp": {
+    "bandwagon": {
+      "ip": "192.0.2.10",
+      "port": 8443
+    },
+    "huanacloud": {
+      "ip": "192.0.2.11",
+      "port": 8443
+    },
+    "dmit": {
+      "ip": "192.0.2.12",
+      "port": 8443
+    },
+    "s1": {
+      "ip": "192.0.2.13",
+      "port": 8443
+    },
+    "s2": {
+      "ip": "192.0.2.14",
+      "port": 8443
+    },
+    "s3": {
+      "ip": "192.0.2.15",
+      "port": 8443
+    },
+    "s4": {
+      "ip": "192.0.2.16",
+      "port": 8443
+    },
+    "s5": {
+      "ip": "192.0.2.17",
+      "port": 8443
+    },
+    "s801": {
+      "ip": "192.0.2.18",
+      "port": 8443
+    }
+  }
+}

@@ -1,0 +1,31 @@
+services:
+  vps-monitor:
+    image: ${VPS_MONITOR_IMAGE:-local/vps-monitor:latest}
+    build:
+      context: .
+      args:
+        MONITOR_UID: "${MONITOR_UID:-99}"
+        MONITOR_GID: "${MONITOR_GID:-100}"
+    container_name: vps-monitor
+    user: "${MONITOR_UID:-99}:${MONITOR_GID:-100}"
+    restart: unless-stopped
+    environment:
+      MONITOR_CONFIG: "${MONITOR_CONFIG:-/private}"
+      MONITOR_STATE: "${MONITOR_STATE:-/state}"
+      MONITOR_INGEST_URL: "${MONITOR_INGEST_URL:-http://127.0.0.1:8080}"
+      MONITOR_TRUST_PROXY: "${MONITOR_TRUST_PROXY:-0}"
+      # 反向代理 HTTPS 模式（配合 command: ["python", "-B", "nas_server.py"] 使用）
+      # MONITOR_PROXY: "CaddyV2"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./private:/private:ro
+      - ./state:/state:rw
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 96
+    mem_limit: 256m
+    stop_grace_period: 35s
