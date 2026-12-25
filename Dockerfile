@@ -1,4 +1,9 @@
 FROM python:3.13-slim
+LABEL org.opencontainers.image.title="Mantispa" \
+      org.opencontainers.image.description="Unified VPS Telemetry & Multi-Client Subscriptions" \
+      org.opencontainers.image.url="https://github.com/leeyang1990/mantispa" \
+      org.opencontainers.image.source="https://github.com/leeyang1990/mantispa" \
+      org.opencontainers.image.documentation="https://github.com/leeyang1990/mantispa#readme"
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-client tzdata ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 ENV MONITOR_CONTAINER=1 MONITOR_STATE=/state MONITOR_CONFIG=/private PYTHONDONTWRITEBYTECODE=1

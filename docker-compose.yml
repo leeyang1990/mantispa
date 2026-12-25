@@ -1,12 +1,14 @@
+# Mantispa — Unified VPS Telemetry & Multi-Client Subscriptions
+# Repository: https://github.com/leeyang1990/mantispa
 services:
-  vps-monitor:
-    image: ${VPS_MONITOR_IMAGE:-leeyang1990/vps-monitor:latest}
+  mantispa:
+    image: ${MANTISPA_IMAGE:-leeyang1990/mantispa:latest}
     build:
       context: .
       args:
         MONITOR_UID: "${MONITOR_UID:-99}"
         MONITOR_GID: "${MONITOR_GID:-100}"
-    container_name: vps-monitor
+    container_name: mantispa
     user: "${MONITOR_UID:-99}:${MONITOR_GID:-100}"
     restart: unless-stopped
     environment:

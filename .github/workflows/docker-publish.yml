@@ -70,18 +70,18 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           load: true
-          tags: local/vps-monitor:ci
+          tags: local/mantispa:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Run isolated container smoke test (non-root UID, HTTP 200, auth & read-only FS)
         run: |
-          python3 -B test_container.py local/vps-monitor:ci
+          python3 -B test_container.py local/mantispa:ci
           cid=$(docker run --detach --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges:true --pids-limit 64 \
             --tmpfs /private:rw,uid=99,gid=100,mode=0700 \
             --tmpfs /state:rw,uid=99,gid=100,mode=0700 \
-            local/vps-monitor:ci \
+            local/mantispa:ci \
             python -B -c "from pathlib import Path; import os, secrets, sys; Path('/private/password').write_text(secrets.token_urlsafe(24)); Path('/private/password').chmod(0o600); os.execv(sys.executable, [sys.executable, '-B', 'server.py'])")
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 15); do
@@ -119,14 +119,17 @@ jobs:
         id: meta
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          REPO="${DOCKERHUB_USERNAME}/vps-monitor"
+          REPO="${DOCKERHUB_USERNAME}/mantispa"
+          VERSION="sha-${SHORT_SHA}"
           TAGS="${REPO}:latest
           ${REPO}:sha-${SHORT_SHA}"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG_NAME="${GITHUB_REF#refs/tags/}"
+            VERSION="${TAG_NAME}"
             TAGS="${TAGS}
           ${REPO}:${TAG_NAME}"
           fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           {
             echo "tags<<EOF"
             echo "$TAGS" | sed 's/^[[:space:]]*//'
@@ -142,6 +145,14 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=Mantispa
+            org.opencontainers.image.description=Unified VPS Telemetry & Multi-Client Subscriptions
+            org.opencontainers.image.url=https://github.com/leeyang1990/mantispa
+            org.opencontainers.image.source=https://github.com/leeyang1990/mantispa
+            org.opencontainers.image.documentation=https://github.com/leeyang1990/mantispa#readme
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
@@ -152,7 +163,8 @@ jobs:
           if [ "${{ steps.eligibility.outputs.can_push }}" = "true" ]; then
             echo "### Docker Hub Multi-Arch Publish Succeeded" >> "$GITHUB_STEP_SUMMARY"
             echo "- Platforms: \`linux/amd64, linux/arm64\`" >> "$GITHUB_STEP_SUMMARY"
-            echo "- Image: \`\${DOCKERHUB_USERNAME}/vps-monitor\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Image: \`\${DOCKERHUB_USERNAME}/mantispa\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Source: \`https://github.com/leeyang1990/mantispa\`" >> "$GITHUB_STEP_SUMMARY"
           elif [ "${{ steps.eligibility.outputs.reason }}" = "missing_secrets" ]; then
             echo "### Smoke Test Passed (Docker Hub Push Skipped — Secrets Not Configured)" >> "$GITHUB_STEP_SUMMARY"
             echo "Add repository secrets \`DOCKERHUB_USERNAME\` and \`DOCKERHUB_TOKEN\`, then trigger **CI & Docker Hub Publish** via \`workflow_dispatch\` to push multi-arch images." >> "$GITHUB_STEP_SUMMARY"

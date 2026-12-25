@@ -11,11 +11,14 @@
 *Unified VPS Telemetry & Multi-Client Subscriptions — Zero External Database, Zero Vendor Lock-in*
 
 <p>
-  <a href="https://github.com/leeyang1990/vps-monitor/actions/workflows/docker-publish.yml">
-    <img src="https://github.com/leeyang1990/vps-monitor/actions/workflows/docker-publish.yml/badge.svg" alt="CI & Docker Hub Publish" />
+  <a href="https://github.com/leeyang1990/mantispa/actions/workflows/docker-publish.yml">
+    <img src="https://github.com/leeyang1990/mantispa/actions/workflows/docker-publish.yml/badge.svg" alt="CI & Docker Hub Publish" />
   </a>
-  <a href="https://hub.docker.com/r/leeyang1990/vps-monitor">
-    <img src="https://img.shields.io/docker/v/leeyang1990/vps-monitor?sort=semver&label=Docker%20Hub&logo=docker&color=2496ED" alt="Docker Hub" />
+  <a href="https://hub.docker.com/r/leeyang1990/mantispa">
+    <img src="https://img.shields.io/docker/v/leeyang1990/mantispa?sort=semver&label=Docker%20Hub&logo=docker&color=2496ED" alt="Docker Hub" />
+  </a>
+  <a href="https://hub.docker.com/r/leeyang1990/mantispa">
+    <img src="https://img.shields.io/docker/pulls/leeyang1990/mantispa?label=Pulls&logo=docker&color=0ea5e9" alt="Docker Pulls" />
   </a>
   <img src="https://img.shields.io/badge/Multi--Arch-amd64%20%7C%20arm64-0ea5e9" alt="Multi-Arch amd64 / arm64" />
   <img src="https://img.shields.io/badge/Python-3.11%2B%20Zero%20Deps-10b981?logo=python&logoColor=white" alt="Python 3.11+ Zero Dependencies" />
@@ -103,7 +106,7 @@ Mantispa 面向所有标准 Linux VPS 与多协议节点设计，无论你的机
 
 ## 3 步快速部署（Docker Compose）
 
-> Docker Hub 镜像仓库名保持为 **`leeyang1990/vps-monitor`**，同时提供 `linux/amd64` 与 `linux/arm64` 多架构镜像。
+> Docker Hub 官方镜像为 **`leeyang1990/mantispa`**（`docker pull leeyang1990/mantispa:latest`），同时提供 `linux/amd64` 与 `linux/arm64` 多架构镜像。
 
 ### 第 1 步：创建目录并生成登录密码
 
@@ -123,8 +126,8 @@ chmod 600 private/password
 
 ```yaml
 services:
-  vps-monitor:
-    image: leeyang1990/vps-monitor:latest
+  mantispa:
+    image: leeyang1990/mantispa:latest
     container_name: mantispa
     user: "99:100"
     restart: unless-stopped
@@ -217,7 +220,7 @@ monitor.example.com {
 ### 升级与回滚
 
 - **平滑升级**：`docker compose pull && docker compose up -d` 即可完成升级；`private/` 与 `state/` 持久化数据向后兼容（旧版单订阅库首次启动自动无损迁移至多订阅 v2）。
-- **快速回滚**：先备份 `state/`，切回指定版本标签（如 `leeyang1990/vps-monitor:v1.1.0` 或 `sha-xxxxxxx`）后重建容器。
+- **快速回滚**：先备份 `state/`，切回指定版本标签（如 `leeyang1990/mantispa:v1.2.1` 或 `sha-xxxxxxx`）后重建容器。
 
 ---
 
@@ -239,6 +242,9 @@ monitor.example.com {
 所有自动化测试均使用 RFC 占位符与临时隔离目录，绝不接触真实主机、真实节点或本机私有配置：
 
 ```sh
+# 0. 克隆仓库
+git clone https://github.com/leeyang1990/mantispa.git && cd mantispa
+
 # 1. 全量单元、安全与 PWA 集成测试
 python3 -B -Werror::ResourceWarning -m unittest -v
 
@@ -250,8 +256,8 @@ python3 -B scripts/check_sanitized.py
 
 # 4. Docker Compose 校验、构建与无外网隔离容器冒烟测试
 docker compose config -q
-docker build -t local/vps-monitor:verify .
-python3 -B test_container.py local/vps-monitor:verify
+docker build -t local/mantispa:verify .
+python3 -B test_container.py local/mantispa:verify
 
 # 5. 可选：Playwright 全 10 套主题 + 移动端 + PWA 回归测试
 BROWSER_CHANNEL=chrome python3 -B browser_test.py
