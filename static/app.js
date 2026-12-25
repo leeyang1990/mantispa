@@ -45,6 +45,22 @@ const live=h=>!data.disconnected&&h?.presence?.reason==='fresh'&&!h.stale;
 const latest=d=>d.history.at(-1);
 const vantage=d=>({tunnel:'Mac 系统隧道',mixed:'混合路由',container:'容器网络',host:d.source}[latest(d)?.route]||d.source);
 const styles=['glass','obsidian','swiss','classic','ascii','terminal','activity','noc','ink','pixel'];
+const themeColors={
+  glass:'#f2f4f8',obsidian:'#09090b',swiss:'#f8f7f4',classic:'#f7f7f9',
+  ascii:'#efede4',terminal:'#0e151b',activity:'#f3f4f6',noc:'#080f17',
+  ink:'#f4f4ef',pixel:'#d1d4ee'
+};
+function syncThemeColor(name){
+  const meta=$('meta[name="theme-color"]');
+  if(meta)meta.setAttribute('content',themeColors[name]||themeColors.glass);
+}
+function registerSW(){
+  if(!('serviceWorker' in navigator))return;
+  if(location.protocol!=='https:'&&location.hostname!=='localhost'&&location.hostname!=='127.0.0.1')return;
+  const run=()=>navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
+  if(document.readyState==='complete')run();
+  else window.addEventListener('load',run,{once:true});
+}
 const tunnel=()=>['tunnel','mixed'].includes(latest(data)?.route);
 const tcpTitle=()=>tunnel()?'隧道建连':'TCP 延迟';
 let theme='glass',data=null,view='',selected=null,fromDetail=false,pending=false,revision=0;
@@ -565,6 +581,7 @@ function login(message=''){
   resetSubsUI();
   $('#manage').replaceChildren();
   delete document.documentElement.dataset.theme;
+  syncThemeColor('glass');
   if(modal.open)modal.close();
   if(tplDrawer?.open)tplDrawer.close();
   data=null;
@@ -584,6 +601,7 @@ function login(message=''){
 function setTheme(value){
   theme=styles.includes(value)?value:'glass';
   document.documentElement.dataset.theme=theme;
+  syncThemeColor(theme);
   for(const item of lookItems)item.setAttribute('aria-pressed',String(item.dataset.look===theme));
 }
 function schedule(){
@@ -2006,4 +2024,5 @@ $('#subTplReset').onclick=()=>{
     }
   );
 };
+registerSW();
 poll();

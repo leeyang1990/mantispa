@@ -47,7 +47,9 @@ class SiteHandler(server.Handler):
         origin = self.headers.get('Origin')
         if origin is not None or self.command == 'POST':
             return origin == ORIGIN
-        return self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin') or self.path == '/'
+        return (self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin')
+                or self.path == '/'
+                or self.path in server.PWA_PUBLIC_PATHS)
 
 
 if __name__ == '__main__':

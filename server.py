@@ -18,8 +18,25 @@ import subscriptions
 
 PORT = 8080
 STATIC = Path(__file__).resolve().parent/'static'
-FILES = {'/': ('index.html', 'text/html'), '/site.css': ('site.css', 'text/css'),
-         '/app.js': ('app.js', 'text/javascript')}
+FILES = {
+    '/': ('index.html', 'text/html'),
+    '/site.css': ('site.css', 'text/css'),
+    '/app.js': ('app.js', 'text/javascript'),
+    '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
+    '/sw.js': ('sw.js', 'application/javascript'),
+    '/icon-192.png': ('icon-192.png', 'image/png'),
+    '/icon-512.png': ('icon-512.png', 'image/png'),
+    '/icon-maskable-512.png': ('icon-maskable-512.png', 'image/png'),
+    '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
+}
+PWA_PUBLIC_PATHS = frozenset({
+    '/manifest.webmanifest',
+    '/sw.js',
+    '/icon-192.png',
+    '/icon-512.png',
+    '/icon-maskable-512.png',
+    '/apple-touch-icon.png',
+})
 COOKIE = 'vm_gate_8080'
 _SUBS_INIT_LOCK = threading.Lock()
 SUB_MAX_BODY = 72000
@@ -42,19 +59,25 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, obj=None, mime='application/json', cookie=None):
+    def reply(self, status, obj=None, mime='application/json', cookie=None,
+              cache_control='private, no-store', extra_headers=None):
         body = obj if isinstance(obj, bytes) else json.dumps(obj or {}).encode()
         self.send_response(status)
-        self.send_header('Content-Type', mime+'; charset=utf-8')
+        content_type = mime if mime.startswith('image/') else mime+'; charset=utf-8'
+        self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'private, no-store')
+        self.send_header('Cache-Control', cache_control)
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; "
-                         "style-src 'self'; connect-src 'self'; base-uri 'none'; "
+                         "style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+                         "manifest-src 'self'; worker-src 'self'; base-uri 'none'; "
                          "form-action 'none'; frame-ancestors 'none'")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         if cookie is not None:
             age = access.LIFETIME if cookie else 0
             self.send_header('Set-Cookie', f'{COOKIE}={cookie}; Path=/gate/; '
@@ -70,7 +93,9 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         if origin or self.command == 'POST':
             return origin == 'http://'+host
-        return self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin') or self.path=='/'
+        return (self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin')
+                or self.path == '/'
+                or self.path in PWA_PUBLIC_PATHS)
 
     def token(self):
         c = SimpleCookie(self.headers.get('Cookie',''))
@@ -162,7 +187,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403)
         if self.path in FILES:
             name, mime = FILES[self.path]
-            return self.reply(200, (STATIC/name).read_bytes(), mime)
+            cache_control = 'private, no-store'
+            extra_headers = None
+            if self.path == '/manifest.webmanifest':
+                cache_control = 'no-cache'
+            elif self.path == '/sw.js':
+                cache_control = 'no-cache'
+                extra_headers = {'Service-Worker-Allowed': '/'}
+            elif mime.startswith('image/'):
+                cache_control = 'public, max-age=86400'
+            return self.reply(200, (STATIC/name).read_bytes(), mime,
+                              cache_control=cache_control, extra_headers=extra_headers)
         if self.path not in ('/gate/status', '/gate/sources', '/gate/subs'):
             return self.reply(404)
         if not self.server.gate.current(self.token()):

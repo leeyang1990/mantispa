@@ -31,6 +31,13 @@ def call(path,pw=None,cookie=''):
     c.close()
     return r,data
 assert call('/')[0].status==200
+r,mbody=call('/manifest.webmanifest')
+assert r.status==200 and json.loads(mbody)['display']=='standalone'
+r,_=call('/sw.js')
+assert r.status==200 and r.getheader('Service-Worker-Allowed')=='/'
+for icon in ('/icon-192.png','/icon-512.png','/icon-maskable-512.png','/apple-touch-icon.png'):
+    ir,ibody=call(icon)
+    assert ir.status==200 and ir.getheader('Content-Type')=='image/png' and ibody.startswith(b'\\x89PNG')
 assert call('/gate/status')[0].status==401
 pw=Path('/private/password').read_bytes()
 r,_=call('/gate/login',pw)

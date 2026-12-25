@@ -8,6 +8,18 @@ from playwright.sync_api import sync_playwright
 
 STATIC = Path(__file__).resolve().parent / 'static'
 LOOKS = ('glass', 'obsidian', 'swiss', 'classic', 'activity', 'noc', 'ink', 'pixel', 'ascii', 'terminal')
+THEME_COLORS = {
+    'glass': '#f2f4f8',
+    'obsidian': '#09090b',
+    'swiss': '#f8f7f4',
+    'classic': '#f7f7f9',
+    'ascii': '#efede4',
+    'terminal': '#0e151b',
+    'activity': '#f3f4f6',
+    'noc': '#080f17',
+    'ink': '#f4f4ef',
+    'pixel': '#d1d4ee',
+}
 
 
 def sample_view(read_only):
@@ -42,7 +54,17 @@ def exercise(browser, read_only):
     def serve(route):
         nonlocal session
         path = urlsplit(route.request.url).path
-        assets = {'/':'index.html', '/app.js':'app.js', '/site.css':'site.css'}
+        assets = {
+            '/': 'index.html',
+            '/app.js': 'app.js',
+            '/site.css': 'site.css',
+            '/manifest.webmanifest': 'manifest.webmanifest',
+            '/sw.js': 'sw.js',
+            '/icon-192.png': 'icon-192.png',
+            '/icon-512.png': 'icon-512.png',
+            '/icon-maskable-512.png': 'icon-maskable-512.png',
+            '/apple-touch-icon.png': 'apple-touch-icon.png',
+        }
         if path in assets:
             route.fulfill(path=STATIC / assets[path])
         elif path == '/gate/status':
@@ -122,6 +144,7 @@ def exercise(browser, read_only):
             press('[data-look=' + style + ']')
             assert not find('#looks').is_visible()
             assert find('html').get_attribute('data-theme') == style
+            assert find('meta[name="theme-color"]').get_attribute('content') == THEME_COLORS[style]
             assert page.evaluate("localStorage.getItem('monitor-look')") == style
             page.reload()
             page.wait_for_selector('article')
@@ -280,6 +303,10 @@ def management(browser):
             context=browser.new_context(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
             page=context.new_page()
             page.set_default_timeout(5000)
+            console_errors=[]
+            page_errors=[]
+            page.on('console',lambda msg: console_errors.append(msg.text) if msg.type=='error' and 'status of 401' not in msg.text else None)
+            page.on('pageerror',lambda err: page_errors.append(str(err)))
             httpd.monitor=monitor.Monitor('test')
             httpd.gate=access.Access()
             threading.Thread(target=httpd.serve_forever,args=(0.05,),daemon=True).start()
@@ -301,10 +328,29 @@ def management(browser):
                 tap('#save')
                 page.wait_for_selector('#save',state='hidden')
             try:
+                # Verify unauthenticated PWA assets & manifest before login
+                manifest_res=context.request.get(base+'/manifest.webmanifest')
+                assert manifest_res.status==200
+                manifest_json=manifest_res.json()
+                assert manifest_json['display']=='standalone' and manifest_json['start_url']=='/'
+                for icon_path in ('/icon-192.png','/icon-512.png','/icon-maskable-512.png','/apple-touch-icon.png'):
+                    ir=context.request.get(base+icon_path)
+                    assert ir.status==200 and ir.headers.get('content-type')=='image/png'
+                sw_res=context.request.get(base+'/sw.js')
+                assert sw_res.status==200 and sw_res.headers.get('service-worker-allowed')=='/'
                 for path in ('status','sources'):
                     assert context.request.get(base+'/gate/'+path).status==401
                 assert context.request.post(base+'/gate/services',data={},headers={'Origin':base}).status==401
                 login()
+                # Verify Service Worker registers cleanly on loopback secure context
+                sw_info=page.evaluate("""async () => {
+                    const reg = await navigator.serviceWorker.ready;
+                    return {scope: reg.scope, scriptURL: reg.active ? reg.active.scriptURL : ''};
+                }""")
+                assert sw_info['scope'].endswith('/'), sw_info
+                assert sw_info['scriptURL'].endswith('/sw.js'), sw_info
+                assert find('meta[name="theme-color"]').get_attribute('content')==THEME_COLORS['glass']
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 tap('#firstAdd')
                 fill('#serviceName','主机 A')
                 save()
@@ -366,6 +412,8 @@ def management(browser):
                 tap('#back')
                 page.wait_for_selector('#firstAdd')
                 assert httpd.monitor.view()['cards']==[]
+                assert not console_errors, console_errors
+                assert not page_errors, page_errors
             finally:
                 context.close()
                 httpd.shutdown()

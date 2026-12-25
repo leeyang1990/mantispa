@@ -22,7 +22,7 @@ em,.bad{color:var(--red)!important;font-style:normal}
 .green,.online{color:var(--green)}
 .purple{color:var(--purple)}
 .orange{color:var(--orange)}
-main{padding:22px 2.5% 42px;max-width:1750px;margin:auto}
+main{padding:calc(22px + env(safe-area-inset-top,0px)) max(2.5%,env(safe-area-inset-right,0px)) calc(42px + env(safe-area-inset-bottom,0px)) max(2.5%,env(safe-area-inset-left,0px));max-width:1750px;margin:auto}
 .top,.brand,.line,.name,.top>button,#settings,header,.actions,.switch{display:flex;align-items:center}
 .top{gap:10px;margin:0 0 22px}
 .top>button,#settings,.brand{height:40px;border-radius:24px;background:var(--card);border:1px solid var(--edge);justify-content:center;padding:0 14px;gap:6px;box-shadow:var(--shade);white-space:nowrap}
@@ -322,7 +322,7 @@ dd{font-weight:500;color:var(--ink);text-align:right;overflow-wrap:anywhere}
  --blue:#6ccede;--green:#78d4a5;--purple:#a6b9df;--orange:#e2bd7b;--red:#ff8980;--warn:#e2bd7b;--round:2px;--radius:2px;--shade:none;
  font-family:Menlo,Consolas,"Liberation Mono","PingFang SC",monospace;font-variant-ligatures:none;
 }
-[data-theme=terminal] main{padding:10px 18px 22px;max-width:1760px}
+[data-theme=terminal] main{padding:calc(10px + env(safe-area-inset-top,0px)) max(18px,env(safe-area-inset-right,0px)) calc(22px + env(safe-area-inset-bottom,0px)) max(18px,env(safe-area-inset-left,0px));max-width:1760px}
 [data-theme=terminal] .brand,[data-theme=terminal] .top>button,[data-theme=terminal] #settings{border:0;box-shadow:none;border-radius:0;height:40px;padding-inline:9px}
 [data-theme=terminal] .brand{padding-left:0;font-weight:600;letter-spacing:.08em;color:var(--ink)}
 [data-theme=terminal] .brand svg{display:none}
@@ -1124,7 +1124,7 @@ html:not([data-theme]),html:not([data-theme]) body{
   #f2f4f8;
 }
 html:not([data-theme]) main{padding:0;max-width:none;min-height:100dvh;display:grid;place-items:center}
-.login-stage{width:100%;min-height:100dvh;display:grid;place-items:center;padding:24px 16px}
+.login-stage{width:100%;min-height:100dvh;display:grid;place-items:center;padding:calc(24px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
 #login{
  width:min(100%,400px);margin:0;padding:42px 36px 36px;text-align:center;
  border-radius:26px;
@@ -1396,6 +1396,7 @@ dialog.code-drawer{
  border-radius:0;border:0;border-left:1px solid var(--hairline-strong);
  background:var(--card);color:var(--ink);
  box-shadow:-16px 0 48px rgba(0,0,0,.18);
+ padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) 0;
 }
 dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6px)}
 .drawer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:20px 22px 14px;border-bottom:1px solid var(--hairline);flex:none}
@@ -1479,7 +1480,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  background-attachment:fixed;
 }
 [data-theme=glass] body{background:transparent;min-height:100dvh}
-[data-theme=glass] main{padding:20px 2.5% 48px;max-width:1360px}
+[data-theme=glass] main{padding:calc(20px + env(safe-area-inset-top,0px)) max(2.5%,env(safe-area-inset-right,0px)) calc(48px + env(safe-area-inset-bottom,0px)) max(2.5%,env(safe-area-inset-left,0px));max-width:1360px}
 [data-theme=glass] .app-topbar{
  padding:8px 10px 8px 16px;border-radius:999px;
  background:rgba(255,255,255,.68);
@@ -1544,7 +1545,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 [data-theme=obsidian] main{padding:0;max-width:none}
 [data-theme=obsidian] .app-shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:100dvh;align-items:start}
 [data-theme=obsidian] .app-topbar{
- position:sticky;top:0;height:100dvh;margin:0;padding:20px 14px;
+ position:sticky;top:0;height:100dvh;margin:0;padding:calc(20px + env(safe-area-inset-top,0px)) 14px calc(20px + env(safe-area-inset-bottom,0px)) max(14px,env(safe-area-inset-left,0px));
  flex-direction:column;align-items:stretch;gap:14px;
  background:rgba(11,11,14,.88);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
  border-right:1px solid var(--hairline);
@@ -1583,7 +1584,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 [data-theme=obsidian] dialog{background:#111115;border-color:rgba(255,255,255,.14)}
 @media(max-width:960px){
  [data-theme=obsidian] .app-shell{display:block}
- [data-theme=obsidian] .app-topbar{position:static;height:auto;flex-direction:row;align-items:center;border-right:0;border-bottom:1px solid var(--hairline);padding:12px 16px}
+ [data-theme=obsidian] .app-topbar{position:static;height:auto;flex-direction:row;align-items:center;border-right:0;border-bottom:1px solid var(--hairline);padding:calc(12px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 12px max(16px,env(safe-area-inset-left,0px))}
  [data-theme=obsidian] .app-nav{flex-direction:row;width:auto}
  [data-theme=obsidian] .nav-badge{margin-left:0}
  [data-theme=obsidian] .top-actions{margin-top:0;flex-direction:row;padding-top:0;border-top:0;margin-left:auto;width:auto}
@@ -1610,7 +1611,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 }
 [data-theme=swiss] main{padding:0 0 48px;max-width:none}
 [data-theme=swiss] .app-topbar{
- padding:0 28px;height:56px;margin:0 0 24px;border-bottom:1px solid var(--edge);background:var(--bg);gap:20px;
+ padding:env(safe-area-inset-top,0px) max(28px,env(safe-area-inset-right,0px)) 0 max(28px,env(safe-area-inset-left,0px));height:calc(56px + env(safe-area-inset-top,0px));margin:0 0 24px;border-bottom:1px solid var(--edge);background:var(--bg);gap:20px;
 }
 [data-theme=swiss] .brand{background:none;border:0;box-shadow:none;padding:0;font-family:Menlo,Consolas,monospace;font-size:13.5px;letter-spacing:.12em;text-transform:uppercase}
 [data-theme=swiss] .brand svg{display:none}
@@ -1667,11 +1668,11 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 }
 @media(max-width:768px){
  main,[data-theme=glass] main,[data-theme=swiss] main,[data-theme=obsidian] .app-workspace{padding-bottom:calc(94px + env(safe-area-inset-bottom,0px))}
- [data-theme=swiss] .app-topbar{padding:0 14px;height:52px;margin-bottom:14px}
+ [data-theme=swiss] .app-topbar{padding:env(safe-area-inset-top,0px) max(14px,env(safe-area-inset-right,0px)) 0 max(14px,env(safe-area-inset-left,0px));height:calc(52px + env(safe-area-inset-top,0px));margin-bottom:14px}
  [data-theme=swiss] .app-workspace{padding:0 14px}
  [data-theme=glass] .app-topbar{border-radius:18px;padding:8px 12px;margin-bottom:16px;background:rgba(255,255,255,.92);backdrop-filter:none;-webkit-backdrop-filter:none}
  [data-theme=obsidian] .app-topbar{background:rgba(14,14,18,.96);backdrop-filter:none;-webkit-backdrop-filter:none}
- [data-theme=glass] main{padding:12px 14px calc(94px + env(safe-area-inset-bottom,0px))}
+ [data-theme=glass] main{padding:calc(12px + env(safe-area-inset-top,0px)) max(14px,env(safe-area-inset-right,0px)) calc(94px + env(safe-area-inset-bottom,0px)) max(14px,env(safe-area-inset-left,0px))}
  .app-topbar .rule{display:none}
  .top-actions{margin-left:auto}
  .styles-flagship{grid-template-columns:1fr}
@@ -1679,7 +1680,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  /* Morph #appNav into Native Floating Bottom Dock on Mobile! */
  #appNav.app-nav{
   position:fixed;z-index:80;
-  left:14px;right:14px;bottom:max(12px,env(safe-area-inset-bottom,12px));
+  left:max(14px,env(safe-area-inset-left,14px));right:max(14px,env(safe-area-inset-right,14px));bottom:calc(10px + env(safe-area-inset-bottom,0px));
   display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);
   padding:5px;gap:4px;border-radius:22px;height:auto;border:1px solid var(--hairline-strong);
   background:rgba(255,255,255,.84);
@@ -1708,7 +1709,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  }
  /* Swiss Flat Architectural Dock */
  [data-theme=swiss] #appNav.app-nav{
-  left:0;right:0;bottom:0;border-radius:0;padding:4px 6px max(6px,env(safe-area-inset-bottom,6px));
+  left:0;right:0;bottom:0;border-radius:0;padding:4px max(6px,env(safe-area-inset-right,6px)) calc(6px + env(safe-area-inset-bottom,0px)) max(6px,env(safe-area-inset-left,6px));
   background:#f8f7f4;border:0;border-top:1px solid #ccc8be;box-shadow:none;backdrop-filter:none;
  }
  [data-theme=swiss] #appNav .nav-item,[data-theme=swiss] #appNav #settings.nav-item{border-radius:0;border-right:0}

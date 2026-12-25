@@ -17,6 +17,10 @@ password
 *.tar*
 *.zip
 *.png
+!static/icon-192.png
+!static/icon-512.png
+!static/icon-maskable-512.png
+!static/apple-touch-icon.png
 *.jpg
 *.bak
 evidence/

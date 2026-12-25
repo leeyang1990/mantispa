@@ -15,3 +15,9 @@
 !static/index.html
 !static/app.js
 !static/site.css
+!static/manifest.webmanifest
+!static/sw.js
+!static/icon-192.png
+!static/icon-512.png
+!static/icon-maskable-512.png
+!static/apple-touch-icon.png

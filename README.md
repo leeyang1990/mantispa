@@ -17,7 +17,7 @@
 - **设置（Settings）**：服务管理、全局默认监控联动策略（`沉底` / `保持` / `排除`，内置防空兜底保护）与 10 套内置预设主题画廊：
   - **旗舰主题（3 套）**：**液态玻璃（`glass`，默认）**、**暗夜曜石（`obsidian`，左侧导览栏）**、**瑞士精密（`swiss`，建筑网格线条）**
   - **经典主题（7 套）**：卡片、真实终端、ASCII、活动监视器、机房监控墙、电子墨水、复古掌机
-- **全端适配**：桌面端宽屏工作台 + 手机端（375–430px）底部悬浮磨砂 Dock 与 iOS Bottom Sheet 抽屉，零横向溢出。
+- **全端适配 & PWA 桌面安装**：桌面端宽屏工作台 + 手机端（375–430px）底部悬浮磨砂 Dock 与 iOS Bottom Sheet 抽屉，零横向溢出；内置标准 Web App Manifest、高清 PNG 图标与零缓存敏感数据的极简 Service Worker，支持 Android Chrome 安装应用与 iOS/iPadOS 添加到主屏幕全屏独立运行，状态栏颜色随 10 套主题自动同步。
 
 ### 2. 安全设计
 - **独立密钥库与最小暴露**：节点凭证、上游订阅 URL 与各订阅独立 32 字节高熵 Token 隔离存储于 `MONITOR_STATE/subs_vault.json`（原子写入 + `0600` 权限，目录 `0700`），与 `status.json` 分离；`/gate/status`、`GET /gate/subs` 与前端 DOM 永不回传明文密码/UUID/Token。
@@ -67,7 +67,7 @@ VPS_MONITOR_IMAGE=<username>/vps-monitor:latest docker compose up -d
   - `MONITOR_INGEST_URL`：对外 HTTPS 站点根地址（例如 `https://monitor.example.com`）
   - `MONITOR_PROXY`：反向代理容器名（默认 `CaddyV2`）
   - `MONITOR_TRUST_PROXY`：是否在探针/订阅限流中读取反向代理覆写的 `X-Real-IP`（`0` 或 `1`）
-- 反向代理需转发 `/`、`/site.css`、`/app.js`、`/gate/*`、`/probe/*` 与 `/sub/*`（**切勿在访问日志中记录 `/sub/*` 路径或密码请求体**）。
+- 反向代理需转发 `/`、`/site.css`、`/app.js`、`/manifest.webmanifest`、`/sw.js`、`/icon-192.png`、`/icon-512.png`、`/icon-maskable-512.png`、`/apple-touch-icon.png`、`/gate/*`、`/probe/*` 与 `/sub/*`（**切勿在访问日志中记录 `/sub/*` 路径或密码请求体**）。
 
 ---
 
