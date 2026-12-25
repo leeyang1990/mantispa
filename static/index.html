@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>VPS 监控</title>
+  <title>Mantispa</title>
   <meta name="theme-color" content="#f2f4f8">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="VPS 监控">
+  <meta name="apple-mobile-web-app-title" content="Mantispa">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png">
@@ -21,13 +21,10 @@
     <div id="loginWrap" class="login-stage" hidden>
       <form id="login">
         <div class="login-mark" aria-hidden="true">
-          <svg class="logo" viewBox="0 0 44 44" fill="none">
-            <rect width="44" height="44" rx="13" fill="#12141a"/>
-            <path d="M9 24.5h6.2l4.8-12 5 19.5 4-11.5h6" stroke="#6ee7b7" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
-          </svg>
+          <img class="logo" src="/icon-192.png" alt="" width="56" height="56">
         </div>
-        <h1>流量监控</h1>
-        <p class="login-sub">节点监控与多端订阅控制台</p>
+        <h1>Mantispa</h1>
+        <p class="login-sub">VPS 遥测监控与多端订阅控制台</p>
         <p id="lan-note" hidden>仅限可信家庭网络。此连接使用 HTTP，密码和会话未经加密。</p>
         <input type="password" id="password" autocomplete="current-password" required maxlength="128" placeholder="输入访问密码" aria-label="密码">
         <button type="submit">进入控制台</button>
@@ -38,8 +35,8 @@
     <section id="dashboard" class="app-shell" hidden>
       <header class="top app-topbar">
         <div class="brand">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v9H3zM14 3h7v5h-7zM3 16h7v5H3zM14 12h7v9h-7z"/></svg>
-          <span>服务监控</span>
+          <img class="brand-mark" src="/icon-192.png" alt="" width="22" height="22">
+          <span>Mantispa</span>
         </div>
 
         <nav id="appNav" class="app-nav" aria-label="主导航">

@@ -1,6 +1,6 @@
 services:
   vps-monitor:
-    image: ${VPS_MONITOR_IMAGE:-local/vps-monitor:latest}
+    image: ${VPS_MONITOR_IMAGE:-leeyang1990/vps-monitor:latest}
     build:
       context: .
       args:

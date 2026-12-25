@@ -60,8 +60,9 @@ class PwaAssetTests(unittest.TestCase):
         self.assertEqual(manifest['scope'], '/')
         self.assertEqual(manifest['display'], 'standalone')
         self.assertEqual(manifest['orientation'], 'any')
-        self.assertEqual(manifest['name'], 'VPS 监控')
-        self.assertEqual(manifest['short_name'], 'VPS 监控')
+        self.assertEqual(manifest['name'], 'Mantispa')
+        self.assertEqual(manifest['short_name'], 'Mantispa')
+        self.assertEqual(manifest['description'], 'Unified VPS Telemetry & Multi-Client Subscriptions')
         self.assertRegex(manifest['background_color'], r'^#[0-9a-fA-F]{6}$')
         self.assertRegex(manifest['theme_color'], r'^#[0-9a-fA-F]{6}$')
 
@@ -115,7 +116,8 @@ class PwaAssetTests(unittest.TestCase):
             'name="mobile-web-app-capable" content="yes"',
             'name="apple-mobile-web-app-capable" content="yes"',
             'name="apple-mobile-web-app-status-bar-style"',
-            'name="apple-mobile-web-app-title"',
+            'name="apple-mobile-web-app-title" content="Mantispa"',
+            '<title>Mantispa</title>',
         )
         for snippet in required_snippets:
             self.assertIn(snippet, html)

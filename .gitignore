@@ -21,6 +21,12 @@ password
 !static/icon-512.png
 !static/icon-maskable-512.png
 !static/apple-touch-icon.png
+!docs/assets/logo-icon.png
+!docs/assets/preview-glass.png
+!docs/assets/preview-obsidian.png
+!docs/assets/preview-subs.png
+!docs/assets/preview-mobile.png
 *.jpg
+!docs/assets/hero-banner.jpg
 *.bak
 evidence/

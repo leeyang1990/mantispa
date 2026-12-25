@@ -28,6 +28,7 @@ main{padding:calc(22px + env(safe-area-inset-top,0px)) max(2.5%,env(safe-area-in
 .top>button,#settings,.brand{height:40px;border-radius:24px;background:var(--card);border:1px solid var(--edge);justify-content:center;padding:0 14px;gap:6px;box-shadow:var(--shade);white-space:nowrap}
 .brand{font-size:16px;font-weight:650;gap:9px}
 .brand svg{color:var(--blue);width:17px;height:17px}
+.brand-mark{width:22px;height:22px;border-radius:6px;display:block;flex:none;object-fit:cover;box-shadow:0 1px 3px rgba(15,23,42,.2)}
 .rule{height:1px;background:var(--edge);flex:1}
 .preferences{position:relative;flex:none}
 #settings{min-width:44px}
@@ -325,7 +326,7 @@ dd{font-weight:500;color:var(--ink);text-align:right;overflow-wrap:anywhere}
 [data-theme=terminal] main{padding:calc(10px + env(safe-area-inset-top,0px)) max(18px,env(safe-area-inset-right,0px)) calc(22px + env(safe-area-inset-bottom,0px)) max(18px,env(safe-area-inset-left,0px));max-width:1760px}
 [data-theme=terminal] .brand,[data-theme=terminal] .top>button,[data-theme=terminal] #settings{border:0;box-shadow:none;border-radius:0;height:40px;padding-inline:9px}
 [data-theme=terminal] .brand{padding-left:0;font-weight:600;letter-spacing:.08em;color:var(--ink)}
-[data-theme=terminal] .brand svg{display:none}
+[data-theme=terminal] .brand svg,[data-theme=terminal] .brand-mark{display:none}
 [data-theme=terminal] #origin{display:block;color:var(--muted);font-size:12px;margin-left:10px}
 [data-theme=terminal] .top{margin-bottom:18px}
 [data-theme=terminal] .top>button:hover,[data-theme=terminal] #settings:hover{color:var(--blue);background:var(--focus)}
@@ -422,7 +423,7 @@ dd{font-weight:500;color:var(--ink);text-align:right;overflow-wrap:anywhere}
 [data-theme=ascii] .top>button,[data-theme=ascii] #settings,[data-theme=ascii] .brand{border-radius:0;background:none;color:var(--ink);border-color:var(--edge)}
 [data-theme=ascii] .brand{border:none;letter-spacing:.12em;padding-left:0}
 [data-theme=ascii] .brand:before,[data-theme=ascii] .brand:after{content:"==";color:var(--blue);font-weight:400;letter-spacing:0}
-[data-theme=ascii] .brand svg{display:none}
+[data-theme=ascii] .brand svg,[data-theme=ascii] .brand-mark{display:none}
 [data-theme=ascii] .rule{height:4px;border-block:1px solid var(--edge);background:none}
 [data-theme=ascii] #cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 [data-theme=ascii] .card{padding:13px 17px 11px;border:1px solid var(--track);box-shadow:3px 3px 0 #dedbcd}
@@ -572,6 +573,7 @@ dd{font-weight:500;color:var(--ink);text-align:right;overflow-wrap:anywhere}
  .top>button,.brand,#settings{padding:0 10px;height:39px;font-size:13px;gap:4px}
  .brand,[data-theme=classic] .brand{font-size:15px}
  .brand svg{width:14px}
+ .brand-mark{width:19px;height:19px;border-radius:5px}
  #logout{width:36px;padding:0}
  .card{padding:17px}
  .card .meters{column-gap:14px}
@@ -632,7 +634,7 @@ dd{font-weight:500;color:var(--ink);text-align:right;overflow-wrap:anywhere}
 }
 @media(max-width:375px){
  main,[data-theme=ascii] main,[data-theme=terminal] main{padding-inline:10px}
- .rule,.brand svg,#settings svg,[data-theme=ascii] .brand:before{display:none}
+ .rule,.brand svg,.brand-mark,#settings svg,[data-theme=ascii] .brand:before{display:none}
  .brand{margin-right:auto}
  .top>button,.brand,#settings{padding-inline:6px}
  .card{padding:13px}
@@ -891,7 +893,7 @@ dd{font-weight:500;color:var(--ink);text-align:right;overflow-wrap:anywhere}
 [data-theme=ink] main{padding:14px 2%}
 [data-theme=ink] .top{border-bottom:3px double var(--ink);padding-bottom:9px;margin-bottom:14px}
 [data-theme=ink] .brand{background:none;border:none;padding-left:0;font-size:21px;letter-spacing:.05em}
-[data-theme=ink] .brand svg{display:none}
+[data-theme=ink] .brand svg,[data-theme=ink] .brand-mark{display:none}
 [data-theme=ink] .rule{background:none}
 [data-theme=ink] :is(#settings,.top>button){border-radius:0;border-color:var(--ink)}
 [data-theme=ink] #cards{gap:16px}
@@ -1134,7 +1136,7 @@ html:not([data-theme]) main{padding:0;max-width:none;min-height:100dvh;display:g
  box-shadow:0 2px 4px rgba(15,23,42,.04),0 24px 60px -16px rgba(15,23,42,.12),inset 0 1px 0 rgba(255,255,255,.95);
 }
 .login-mark{display:grid;place-items:center;margin-bottom:16px}
-#login .logo{width:52px;height:52px;filter:drop-shadow(0 8px 18px rgba(18,20,26,.18))}
+#login .logo{width:56px;height:56px;border-radius:15px;object-fit:cover;box-shadow:0 10px 24px -6px rgba(14,18,27,.36)}
 #login h1{font-size:23px;font-weight:680;letter-spacing:-.03em;margin:0 0 6px;color:#111318}
 .login-sub{font-size:13px;color:#5f6778;margin:0 0 26px;letter-spacing:.01em}
 #login input{
@@ -1552,6 +1554,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 }
 [data-theme=obsidian] .brand{background:none;border:0;box-shadow:none;justify-content:flex-start;padding:4px 10px;height:36px;font-size:15px;letter-spacing:-.015em;color:#fafafa}
 [data-theme=obsidian] .brand svg{color:#e4e4e7}
+[data-theme=obsidian] .brand-mark{box-shadow:0 0 0 1px rgba(255,255,255,.14)}
 [data-theme=obsidian] .app-nav{flex-direction:column;align-items:stretch;background:transparent;border:0;padding:0;gap:3px}
 [data-theme=obsidian] .nav-item,[data-theme=obsidian] #appNav #settings.nav-item{justify-content:flex-start;height:38px;padding:0 11px;border-radius:8px;gap:10px;color:#9395a3}
 [data-theme=obsidian] .nav-item:hover,[data-theme=obsidian] #appNav #settings.nav-item:hover{background:rgba(255,255,255,.045);color:#f4f4f6}
@@ -1614,7 +1617,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  padding:env(safe-area-inset-top,0px) max(28px,env(safe-area-inset-right,0px)) 0 max(28px,env(safe-area-inset-left,0px));height:calc(56px + env(safe-area-inset-top,0px));margin:0 0 24px;border-bottom:1px solid var(--edge);background:var(--bg);gap:20px;
 }
 [data-theme=swiss] .brand{background:none;border:0;box-shadow:none;padding:0;font-family:Menlo,Consolas,monospace;font-size:13.5px;letter-spacing:.12em;text-transform:uppercase}
-[data-theme=swiss] .brand svg{display:none}
+[data-theme=swiss] .brand svg,[data-theme=swiss] .brand-mark{display:none}
 [data-theme=swiss] .brand::before{content:"";width:8px;height:8px;background:#ff5a1f;display:inline-block}
 [data-theme=swiss] .app-nav{background:none;border:0;padding:0;height:100%;gap:0;border-left:1px solid var(--edge)}
 [data-theme=swiss] .nav-item,[data-theme=swiss] #appNav #settings.nav-item{height:100%;border-radius:0;padding:0 18px;border-right:1px solid var(--edge);font-family:Menlo,Consolas,monospace;font-size:12px;letter-spacing:.05em;position:relative;color:var(--muted)}

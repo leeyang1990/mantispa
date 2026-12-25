@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "VPS 监控",
-  "short_name": "VPS 监控",
-  "description": "VPS 流量监控与多端订阅控制台",
+  "name": "Mantispa",
+  "short_name": "Mantispa",
+  "description": "Unified VPS Telemetry & Multi-Client Subscriptions",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
