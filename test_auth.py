@@ -778,6 +778,177 @@ class AuthHttpIntegrationTests(unittest.TestCase):
             res, _ = self._req(port, 'GET', '/health')
             self.assertEqual(res.status, 200)
 
+    def test_cloudflared_http2_chunked_headers_and_concurrent_integrity(self):
+        import concurrent.futures
+        import socket as sock_mod
+
+        nas_path = ROOT / 'nas_server.py'
+        if not nas_path.is_file():
+            nas_path = ROOT / 'deployment' / 'unraid' / 'nas_server.py'
+        self.assertTrue(nas_path.is_file())
+
+        with patch.object(enrollment, 'public_url', return_value='https://mantispa.example.com'):
+            spec = importlib.util.spec_from_file_location('test_auth_nas_cf_mod', nas_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+        def raw_exchange(port, payload: bytes):
+            with sock_mod.create_connection(('127.0.0.1', port), timeout=5) as s:
+                s.sendall(payload)
+                chunks = []
+                while True:
+                    part = s.recv(65536)
+                    if not part:
+                        break
+                    chunks.append(part)
+            raw = b''.join(chunks)
+            head, body = raw.split(b'\r\n\r\n', 1)
+            lines = head.decode('latin-1').splitlines()
+            status = int(lines[0].split()[1])
+            hdrs = {}
+            for line in lines[1:]:
+                k, _, v = line.partition(':')
+                hdrs[k.strip().lower()] = v.strip()
+            return status, hdrs, body
+
+        def encode_chunked(data: bytes) -> bytes:
+            if not data:
+                return b'0\r\n\r\n'
+            mid = max(1, len(data) // 2)
+            p1, p2 = data[:mid], data[mid:]
+            out = f'{len(p1):x}\r\n'.encode() + p1 + b'\r\n'
+            if p2:
+                out += f'{len(p2):x}\r\n'.encode() + p2 + b'\r\n'
+            return out + b'0\r\n\r\n'
+
+        with patch.object(mod, '_resolve_target_ips', return_value={'127.0.0.1'}):
+            mod.PROXY_RESOLVER.clear()
+            httpd = self._start_server(mod.SiteHandler)
+            port = httpd.server_port
+
+            # 1. Chunked POST /gate/login succeeds and issues __Secure session cookie
+            login_req = (
+                b'POST /gate/login HTTP/1.1\r\n'
+                b'Host: mantispa.example.com\r\n'
+                b'Origin: https://mantispa.example.com\r\n'
+                b'X-Forwarded-Proto: https\r\n'
+                b'CF-Connecting-IP: 198.51.100.42\r\n'
+                b'Content-Type: text/plain\r\n'
+                b'Transfer-Encoding: chunked\r\n\r\n'
+            ) + encode_chunked(self.password)
+            st, hdrs, body = raw_exchange(port, login_req)
+            self.assertEqual(st, 200)
+            self.assertEqual(hdrs.get('connection'), 'close')
+            self.assertIn('Secure', hdrs.get('set-cookie', ''))
+            cookie = hdrs['set-cookie'].split(';')[0]
+
+            # 2. Chunked POST /gate/services (JSON) succeeds
+            svc_payload = json.dumps({'action': 'add', 'kind': 'vps', 'push': True, 'name': 'CF Node', 'revision': 0}).encode()
+            svc_req = (
+                b'POST /gate/services HTTP/1.1\r\n'
+                b'Host: MANTISPA.EXAMPLE.COM:443\r\n'
+                b'Origin: https://mantispa.example.com\r\n'
+                b'X-Forwarded-Proto: https, https\r\n'
+                b'Cookie: ' + cookie.encode() + b'\r\n'
+                b'Content-Type: application/json\r\n'
+                b'Transfer-Encoding: chunked\r\n\r\n'
+            ) + encode_chunked(svc_payload)
+            st, _, svc_body = raw_exchange(port, svc_req)
+            self.assertEqual(st, 200)
+            self.assertEqual(len(json.loads(svc_body)['cards']), 1)
+
+            # 3. 48 concurrent mixed cloudflared HTTP/2->HTTP/1.1 requests (chunked GET, dup XFP, Cf-Visitor, Host:443)
+            expected_mimes = {
+                '/': 'text/html; charset=utf-8',
+                '/site.css': 'text/css; charset=utf-8',
+                '/app.js': 'text/javascript; charset=utf-8',
+                '/sw.js': 'application/javascript; charset=utf-8',
+                '/icon-192.png': 'image/png',
+                '/gate/auth/meta': 'application/json; charset=utf-8',
+                '/gate/status': 'application/json; charset=utf-8',
+                '/gate/subs': 'application/json; charset=utf-8',
+            }
+            paths = list(expected_mimes.keys())
+
+            def worker(idx):
+                path = paths[idx % len(paths)]
+                variant = idx % 4
+                host_hdr = 'mantispa.example.com:443' if variant == 1 else 'mantispa.example.com'
+                if variant == 0:
+                    proto_hdr = 'X-Forwarded-Proto: https\r\nTransfer-Encoding: chunked\r\n'
+                    tail = b'0\r\n\r\n'
+                elif variant == 1:
+                    proto_hdr = 'X-Forwarded-Proto: https\r\nX-Forwarded-Proto: https\r\n'
+                    tail = b''
+                elif variant == 2:
+                    proto_hdr = 'Cf-Visitor: {"scheme":"https"}\r\nTransfer-Encoding: chunked\r\n'
+                    tail = b'0\r\n\r\n'
+                else:
+                    proto_hdr = 'X-Forwarded-Proto: HTTPS\r\n'
+                    tail = b''
+                req = (
+                    f'GET {path} HTTP/1.1\r\n'
+                    f'Host: {host_hdr}\r\n'
+                    f'{proto_hdr}'
+                    f'Cookie: {cookie}\r\n'
+                    f'Sec-Fetch-Site: same-origin\r\n'
+                    f'Connection: keep-alive\r\n\r\n'
+                ).encode() + tail
+                st_w, hdrs_w, body_w = raw_exchange(port, req)
+                return path, st_w, hdrs_w.get('content-type'), int(hdrs_w.get('content-length', '-1')), len(body_w), hdrs_w.get('connection')
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+                results = list(pool.map(worker, range(48)))
+            for path, st_w, ct_w, cl_w, blen, conn_w in results:
+                self.assertEqual(st_w, 200, f'{path} failed with status {st_w}')
+                self.assertEqual(ct_w, expected_mimes[path], f'{path} MIME mismatch: {ct_w}')
+                self.assertEqual(cl_w, blen, f'{path} length mismatch: {cl_w} != {blen}')
+                self.assertEqual(conn_w, 'close')
+
+            # 4. Strict RFC 9112 anti-smuggling & security negative checks MUST stay 403/400
+            bad_403_cases = [
+                # TE + CL conflict (smuggling vector)
+                b'GET / HTTP/1.1\r\nHost: mantispa.example.com\r\nX-Forwarded-Proto: https\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n',
+                # Unsupported Transfer-Encoding
+                b'GET / HTTP/1.1\r\nHost: mantispa.example.com\r\nX-Forwarded-Proto: https\r\nTransfer-Encoding: gzip\r\n\r\n',
+                # Duplicate Transfer-Encoding
+                b'GET / HTTP/1.1\r\nHost: mantispa.example.com\r\nX-Forwarded-Proto: https\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n',
+                # Downgraded X-Forwarded-Proto
+                b'GET / HTTP/1.1\r\nHost: mantispa.example.com\r\nX-Forwarded-Proto: https, http\r\n\r\n',
+                # Missing HTTPS proof
+                b'GET / HTTP/1.1\r\nHost: mantispa.example.com\r\n\r\n',
+                # Non-https Cf-Visitor
+                b'GET / HTTP/1.1\r\nHost: mantispa.example.com\r\nCf-Visitor: {"scheme":"http"}\r\n\r\n',
+                # Wrong Host port
+                b'GET / HTTP/1.1\r\nHost: mantispa.example.com:8443\r\nX-Forwarded-Proto: https\r\n\r\n',
+            ]
+            for bad_req in bad_403_cases:
+                st_b, _, _ = raw_exchange(port, bad_req)
+                self.assertEqual(st_b, 403, f'Expected 403 for {bad_req!r}')
+
+            # Non-empty chunked GET body -> 400
+            st_nb, _, _ = raw_exchange(
+                port,
+                b'GET /app.js HTTP/1.1\r\nHost: mantispa.example.com\r\nX-Forwarded-Proto: https\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n',
+            )
+            self.assertEqual(st_nb, 400)
+
+            # Oversized chunked POST /gate/login (>128 bytes) -> 400
+            st_big, _, _ = raw_exchange(
+                port,
+                b'POST /gate/login HTTP/1.1\r\nHost: mantispa.example.com\r\nOrigin: https://mantispa.example.com\r\nX-Forwarded-Proto: https\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n'
+                + encode_chunked(b'A' * 200),
+            )
+            self.assertEqual(st_big, 400)
+
+            # Chunked empty POST /gate/logout succeeds cleanly
+            st_out, _, _ = raw_exchange(
+                port,
+                b'POST /gate/logout HTTP/1.1\r\nHost: mantispa.example.com\r\nOrigin: https://mantispa.example.com\r\nX-Forwarded-Proto: https\r\nCookie: '
+                + cookie.encode() + b'\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+            )
+            self.assertEqual(st_out, 200)
+
 
 if __name__ == '__main__':
     unittest.main()

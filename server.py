@@ -71,6 +71,7 @@ class Handler(BaseHTTPRequestHandler):
         content_type = mime if mime.startswith('image/') else mime+'; charset=utf-8'
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
         self.send_header('Cache-Control', cache_control)
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -175,21 +176,85 @@ class Handler(BaseHTTPRequestHandler):
     def is_https(self):
         return self.trust_proxy() and self.headers.get('X-Forwarded-Proto') == 'https'
 
-    def read_json_body(self, max_bytes=AUTH_MAX_BODY, *, allow_empty=False):
-        size = self.headers.get('Content-Length', '')
-        if self.headers.get('Transfer-Encoding'):
+    def _read_chunked_body(self, max_bytes):
+        buf = bytearray()
+        while True:
+            line = self.rfile.readline(64)
+            if not line or not line.endswith(b'\n'):
+                return None
+            size_token = line.split(b';', 1)[0].strip()
+            if not size_token or len(size_token) > 16:
+                return None
+            try:
+                chunk_size = int(size_token, 16)
+            except ValueError:
+                return None
+            if chunk_size < 0 or len(buf) + chunk_size > max_bytes:
+                return None
+            if chunk_size == 0:
+                for _ in range(32):
+                    trailer = self.rfile.readline(4096)
+                    if not trailer:
+                        return None
+                    if trailer in (b'\r\n', b'\n'):
+                        return bytes(buf)
+                return None
+            chunk = self.rfile.read(chunk_size)
+            if len(chunk) != chunk_size:
+                return None
+            if self.rfile.read(2) != b'\r\n':
+                return None
+            buf.extend(chunk)
+
+    def read_raw_body(self, max_bytes, *, allow_empty=False, require_framing=False):
+        te_vals = self.headers.get_all('Transfer-Encoding', [])
+        cl_vals = self.headers.get_all('Content-Length', [])
+        if len(te_vals) > 1 or len(cl_vals) > 1:
             return None
+        if te_vals:
+            if cl_vals or te_vals[0].strip().lower() != 'chunked':
+                return None
+            data = self._read_chunked_body(max_bytes)
+            if data is None:
+                return None
+            if not data and not allow_empty:
+                return None
+            return data
+        size = cl_vals[0].strip() if cl_vals else ''
         if not size:
-            return {} if allow_empty else None
+            if require_framing or not allow_empty:
+                return None
+            return b''
         if not size.isdigit() or len(size) > 6:
             return None
         n = int(size)
         if n == 0:
+            return b'' if allow_empty else None
+        if n > max_bytes:
+            return None
+        data = self.rfile.read(n)
+        return data if len(data) == n else None
+
+    def drain_get_chunked_if_present(self):
+        te_vals = self.headers.get_all('Transfer-Encoding', [])
+        if not te_vals:
+            return True
+        if len(te_vals) > 1 or self.headers.get_all('Content-Length', []):
+            return False
+        if te_vals[0].strip().lower() != 'chunked':
+            return False
+        return self._read_chunked_body(0) == b''
+
+    def read_json_body(self, max_bytes=AUTH_MAX_BODY, *, allow_empty=False):
+        raw = self.read_raw_body(max_bytes, allow_empty=allow_empty)
+        if raw is None:
+            return None
+        if not raw:
             return {} if allow_empty else None
-        if n > max_bytes or self.headers.get_content_type() != 'application/json':
+        if self.headers.get_content_type() != 'application/json':
             return None
         try:
-            body = json.loads(self.rfile.read(n))
+            body = json.loads(raw)
         except Exception:
             return None
         return body if isinstance(body, dict) else None
@@ -206,6 +271,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
         self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
         self.send_header('Pragma', 'no-cache')
         self.send_header('Referrer-Policy', 'no-referrer')
@@ -220,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if not self.drain_get_chunked_if_present():
+            return self.reply(400)
         parsed = urlsplit(self.path)
         path = parsed.path
         if path == '/health' and not parsed.query and self.client_address[0] == '127.0.0.1':
@@ -285,14 +353,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path in ('/probe/enroll','/probe/report'):
-            size=self.headers.get('Content-Length','')
             auth=self.headers.get('Authorization','')
-            if (not auth.startswith('Bearer ') or len(auth)!=50 or not size.isdigit()
-                    or len(size)>4 or not 1<=int(size)<=8192 or self.headers.get('Transfer-Encoding')
+            if (not auth.startswith('Bearer ') or len(auth)!=50
                     or self.headers.get_content_type()!='application/json'):
                 return self.reply(403)
+            raw = self.read_raw_body(8192)
+            if raw is None:
+                return self.reply(403)
             try:
-                body=json.loads(self.rfile.read(int(size)))
+                body=json.loads(raw)
                 peer=self.client_address[0]
                 if os.environ.get('MONITOR_TRUST_PROXY')=='1':
                     peer=self.headers.get('X-Real-IP','')
@@ -304,17 +373,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403)
         token = self.token()
         if self.path == '/gate/logout':
+            if not self.drain_get_chunked_if_present():
+                return self.reply(400)
             self.server.gate.revoke(token)
             return self.reply(200, cookie='')
         if self.path in ('/gate/services','/gate/install'):
             if not self.server.gate.current(token):
                 return self.reply(401)
-            size=self.headers.get('Content-Length','')
-            if (self.headers.get_content_type()!='application/json' or not size.isdigit()
-                    or len(size)>4 or not 1<=int(size)<=8192 or self.headers.get('Transfer-Encoding')):
+            if self.headers.get_content_type()!='application/json':
+                return self.reply(400,{'error':'请求无效'})
+            raw = self.read_raw_body(8192)
+            if raw is None:
                 return self.reply(400,{'error':'请求无效'})
             try:
-                body=json.loads(self.rfile.read(int(size)))
+                body=json.loads(raw)
                 if self.path=='/gate/install':
                     return self.reply(200,{'command':self.server.monitor.issue(body['id'])})
                 changed=self.server.monitor.change(body)
@@ -331,13 +403,13 @@ class Handler(BaseHTTPRequestHandler):
             sub_action = self.path[len('/gate/subs/'):]
             if sub_action not in ('nodes', 'upstreams', 'profiles', 'clients', 'settings', 'validate-template', 'export-url', 'rotate-token'):
                 return self.reply(404)
-            size = self.headers.get('Content-Length', '')
-            if (self.headers.get_content_type() != 'application/json' or not size.isdigit()
-                    or len(size) > 6 or not 1 <= int(size) <= SUB_MAX_BODY
-                    or self.headers.get('Transfer-Encoding')):
+            if self.headers.get_content_type() != 'application/json':
+                return self.reply(400, {'error': '请求无效'})
+            raw = self.read_raw_body(SUB_MAX_BODY)
+            if raw is None:
                 return self.reply(400, {'error': '请求无效'})
             try:
-                body = json.loads(self.rfile.read(int(size)))
+                body = json.loads(raw)
                 if not isinstance(body, dict):
                     return self.reply(400, {'error': '请求内容无效'})
                 subs = self.get_subs()
@@ -380,11 +452,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_auth_post(token)
         if self.path != '/gate/login':
             return self.reply(404)
-        length = self.headers.get('Content-Length','')
-        if (self.headers.get_content_type() != 'text/plain' or not length.isdigit()
-                or len(length)>3 or int(length)>128 or self.headers.get('Transfer-Encoding')):
+        if self.headers.get_content_type() != 'text/plain':
             return self.reply(400)
-        raw_pw = self.rfile.read(int(length))
+        raw_pw = self.read_raw_body(128, allow_empty=True, require_framing=True)
+        if raw_pw is None:
+            return self.reply(400)
         peer = self.client_ip()
         if self.server.gate.is_rate_limited(peer):
             return self.reply(429)

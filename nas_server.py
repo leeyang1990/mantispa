@@ -1,7 +1,9 @@
 """Production entry point for a single HTTPS site, only behind the NAS proxy."""
 import ipaddress
+import json
 import os
 import socket
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -29,6 +31,38 @@ def _resolve_target_ips(target):
         pass
     infos = socket.getaddrinfo(target, None, socket.AF_INET, socket.SOCK_STREAM)
     return {info[4][0] for info in infos if info and len(info) >= 5 and info[4]}
+
+
+def _host_matches(hosts, expected_host):
+    if len(hosts) != 1:
+        return False
+    actual = hosts[0].strip().lower()
+    target = expected_host.strip().lower()
+    if actual == target:
+        return True
+    if ':' not in target and actual == f'{target}:443':
+        return True
+    return False
+
+
+def _is_https_forwarded(headers):
+    raw_protos = headers.get_all('X-Forwarded-Proto', [])
+    if raw_protos:
+        tokens = [
+            tok.strip().lower()
+            for val in raw_protos
+            for tok in val.split(',')
+            if tok.strip()
+        ]
+        return bool(tokens) and all(tok == 'https' for tok in tokens)
+    visitors = headers.get_all('Cf-Visitor', [])
+    if len(visitors) == 1:
+        try:
+            data = json.loads(visitors[0])
+            return isinstance(data, dict) and str(data.get('scheme', '')).lower() == 'https'
+        except Exception:
+            return False
+    return False
 
 
 class ProxyResolver:
@@ -176,6 +210,13 @@ class SiteHandler(server.Handler):
     def expected_rp_id(self):
         return urlsplit(ORIGIN).hostname or ''
 
+    def _reject(self, reason):
+        if os.environ.get('MONITOR_DEBUG_REJECT') == '1':
+            sys.stderr.write(f'reject:{reason}\n')
+            sys.stderr.flush()
+        self.reply(403)
+        return False
+
     def parse_request(self):
         self._proxy_verified = False
         if not super().parse_request():
@@ -191,25 +232,34 @@ class SiteHandler(server.Handler):
                 self._proxy_verified = True
         else:
             if not PROXY_RESOLVER.is_trusted_peer(peer_ip):
-                self.reply(403)
-                return False
+                return self._reject('proxy_peer')
             self._proxy_verified = True
-        proto_vals = [v.lower() for v in self.headers.get_all('X-Forwarded-Proto', [])]
-        if (self.headers.get_all('Host') != [HOST]
-                or proto_vals != ['https']
-                or len(self.headers.get_all('Origin', [])) > 1
-                or len(self.headers.get_all('Authorization', [])) > 1
-                or len(self.headers.get_all('Content-Length', [])) > 1
-                or self.headers.get('Transfer-Encoding') is not None):
-            self.reply(403)
-            return False
+        if not _host_matches(self.headers.get_all('Host', []), HOST):
+            return self._reject('host')
+        if not _is_https_forwarded(self.headers):
+            return self._reject('proto')
+        if (len(self.headers.get_all('Origin', [])) > 1
+                or len(self.headers.get_all('Authorization', [])) > 1):
+            return self._reject('dup_header')
+        cl_vals = self.headers.get_all('Content-Length', [])
+        te_vals = self.headers.get_all('Transfer-Encoding', [])
+        if len(cl_vals) > 1 or len(te_vals) > 1:
+            return self._reject('framing_dup')
+        if te_vals:
+            # Strict RFC 9112 anti-smuggling: never accept TE+CL together,
+            # and only accept Transfer-Encoding: chunked (used by cloudflared --protocol http2).
+            if cl_vals:
+                return self._reject('te_cl_conflict')
+            if te_vals[0].strip().lower() != 'chunked':
+                return self._reject('te_unsupported')
         return True
 
     def allowed(self):
         origin = self.headers.get('Origin')
         if origin is not None or self.command == 'POST':
             return origin == ORIGIN
-        return (self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin')
+        sfs = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+        return (sfs in ('', 'none', 'same-origin')
                 or self.path == '/'
                 or self.path in server.PWA_PUBLIC_PATHS)
 
