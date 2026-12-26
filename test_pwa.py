@@ -213,7 +213,8 @@ class PwaHttpTests(unittest.TestCase):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
 
-        with patch.object(mod.socket, 'gethostbyname', return_value='127.0.0.1'):
+        with patch.object(mod, '_resolve_target_ips', return_value={'127.0.0.1'}):
+            mod.PROXY_RESOLVER.clear()
             httpd = self._start_server(mod.SiteHandler)
             port = httpd.server_port
             proxy_headers = {

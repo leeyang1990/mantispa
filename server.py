@@ -46,12 +46,14 @@ AUTH_MAX_BODY = 16384
 
 
 class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+
     def handle_error(self, request, client_address):
         pass  # Never print request headers, endpoints or upstream exceptions.
 
     def get_request(self):
         sock, addr = super().get_request()
-        sock.settimeout(8)
+        sock.settimeout(15)
         return sock, addr
 
 

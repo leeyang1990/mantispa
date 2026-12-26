@@ -910,6 +910,150 @@ def auth_ui_e2e(browser):
                 httpd.monitor.close()
 
 
+def login_resilience_e2e(browser):
+    """Regression suite for login/poll race conditions, cold-start errors, and transient retry."""
+    view = sample_view(False)
+    assets = {
+        '/': 'index.html',
+        '/app.js': 'app.js',
+        '/site.css': 'site.css',
+        '/manifest.webmanifest': 'manifest.webmanifest',
+        '/sw.js': 'sw.js',
+        '/icon-192.png': 'icon-192.png',
+        '/icon-512.png': 'icon-512.png',
+        '/icon-maskable-512.png': 'icon-maskable-512.png',
+        '/apple-touch-icon.png': 'apple-touch-icon.png',
+    }
+
+    # Case 1: Cold-start initial poll() aborts/fails -> login opens quietly with NO red error!
+    ctx = browser.new_context(service_workers='block')
+    try:
+        page = ctx.new_page()
+        page.set_default_timeout(6000)
+
+        def serve_cold_fail(route):
+            path = urlsplit(route.request.url).path
+            if path in assets:
+                route.fulfill(path=STATIC / assets[path])
+            elif path == '/gate/status':
+                route.abort()
+            elif path == '/gate/auth/meta':
+                route.fulfill(json={'passkeyEnabled': False, 'passwordEnabled': True, 'totpEnabled': False})
+            else:
+                route.fulfill(status=204)
+
+        page.route('**/*', serve_cold_fail)
+        page.goto('http://example.invalid/')
+        page.wait_for_selector('#loginWrap:not([hidden])')
+        assert page.locator('#error').is_hidden(), f'Unexpected cold-start error: {page.locator("#error").inner_text()}'
+    finally:
+        ctx.close()
+
+    # Case 2: Race condition — user submits login while an earlier unauthenticated poll() is STILL in flight,
+    # AND the first post-login /gate/status suffers a transient abort (must auto-retry and enter dashboard on 1st click!)
+    ctx = browser.new_context(service_workers='block')
+    try:
+        page = ctx.new_page()
+        page.set_default_timeout(8000)
+        state = {'session': False, 'status_calls': 0, 'login_calls': 0, 'post_login_flaked': False}
+
+        def serve_race(route):
+            path = urlsplit(route.request.url).path
+            if path in assets:
+                route.fulfill(path=STATIC / assets[path])
+            elif path == '/gate/auth/meta':
+                route.fulfill(json={'passkeyEnabled': False, 'passwordEnabled': True, 'totpEnabled': False})
+            elif path == '/gate/subs':
+                route.fulfill(json={
+                    'revision': 0, 'policy': 'demote', 'tokenMask': '••••••••••••',
+                    'nodes': [], 'upstreams': [], 'preview': [], 'stats': {}, 'compileMs': 0.1,
+                    'subscriptions': [], 'template': '', 'vpsOptions': [],
+                })
+            elif path == '/gate/login':
+                state['login_calls'] += 1
+                if state['login_calls'] == 1:
+                    # First attempt hits transient 502 gateway blip -> must auto-retry!
+                    route.fulfill(status=502, body='Bad Gateway')
+                    return
+                state['session'] = True
+                route.fulfill(status=200, json={})
+            elif path == '/gate/status':
+                state['status_calls'] += 1
+                if not state['session']:
+                    route.fulfill(status=401, json={})
+                elif not state['post_login_flaked']:
+                    # First post-login status call drops transiently -> finishLoginPoll() must auto-retry!
+                    state['post_login_flaked'] = True
+                    route.abort()
+                else:
+                    route.fulfill(status=200, json=view)
+            else:
+                route.fulfill(status=204)
+
+        page.route('**/*', serve_race)
+        page.goto('http://example.invalid/')
+        page.wait_for_selector('#password')
+        # Inject an in-flight unauthenticated poll() right before user submits login
+        page.evaluate("""() => {
+            const origFetch = window.fetch;
+            window.__stalePollReleased = false;
+            window.fetch = function(url, opts) {
+                if (url === '/gate/status' && !window.__stalePollInjected) {
+                    window.__stalePollInjected = true;
+                    return new Promise((resolve, reject) => {
+                        opts?.signal?.addEventListener('abort', () => {
+                            window.__stalePollAborted = true;
+                            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                        });
+                    });
+                }
+                return origFetch.call(this, url, opts);
+            };
+            poll();
+        }""")
+        page.fill('#password', 'valid-password-123456')
+        page.click('#loginSubmit')
+        page.wait_for_selector('#dashboard:not([hidden])')
+        assert page.evaluate('Boolean(window.__stalePollAborted)'), 'Stale in-flight poll() was not aborted on login submit'
+        assert state['login_calls'] == 2, f'Expected 1 automatic retry on 502 login, got {state["login_calls"]}'
+        assert state['post_login_flaked'], 'Expected transient post-login status flake to be exercised and recovered'
+    finally:
+        ctx.close()
+
+    # Case 3: Bare HTTP 403 on login (gateway/WAF without body.error) shows clear HTTP 403 error (NOT "密码登录已禁用"),
+    # and typing into #password immediately clears #error.
+    ctx = browser.new_context(service_workers='block')
+    try:
+        page = ctx.new_page()
+        page.set_default_timeout(6000)
+
+        def serve_403(route):
+            path = urlsplit(route.request.url).path
+            if path in assets:
+                route.fulfill(path=STATIC / assets[path])
+            elif path == '/gate/status':
+                route.fulfill(status=401, json={})
+            elif path == '/gate/auth/meta':
+                route.fulfill(json={'passkeyEnabled': False, 'passwordEnabled': True, 'totpEnabled': False})
+            elif path == '/gate/login':
+                route.fulfill(status=403, body='Forbidden', content_type='text/plain')
+            else:
+                route.fulfill(status=204)
+
+        page.route('**/*', serve_403)
+        page.goto('http://example.invalid/')
+        page.wait_for_selector('#password')
+        page.fill('#password', 'any-password-123456')
+        page.click('#loginSubmit')
+        page.wait_for_selector('#error:not([hidden])')
+        err_text = page.locator('#error').inner_text()
+        assert '403' in err_text and '密码登录已禁用' not in err_text, err_text
+        page.fill('#password', 'retry')
+        assert page.locator('#error').is_hidden(), 'Typing in #password should clear previous error'
+    finally:
+        ctx.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         channel = os.environ.get('BROWSER_CHANNEL')
@@ -923,6 +1067,8 @@ if __name__ == '__main__':
             print('downstream device telemetry, block/unblock & 10-theme drawer OK',flush=True)
             auth_ui_e2e(browser)
             print('Passkey virtual authenticator, TOTP offline SVG QR & 10-theme 3-viewport auth UI OK',flush=True)
+            login_resilience_e2e(browser)
+            print('login/poll race guard, cold-start silent login, transient retry & HTTP 403 messaging OK',flush=True)
             for read_only in (False, True):
                 exercise(browser, read_only)
                 print('read-only touch' if read_only else 'desktop', 'OK')

@@ -79,7 +79,7 @@ services:
 - **不要映射宿主机端口**（移除 `ports:`），仅与反向代理处于同一 Docker 用户自定义网络，由反代直连 `http://mantispa:8080`
 - 环境变量：
   - `MONITOR_INGEST_URL=https://mantispa.example.com`（必须 `https://`，无末尾 `/`）
-  - `MONITOR_PROXY=CaddyV2`（唯一允许连接后端的反向代理容器名或内网 IP；`nas_server.py` 启动与每次请求均按 `socket.gethostbyname(MONITOR_PROXY)` 校验来源 IP，并安全解析 `CF-Connecting-IP` → `X-Forwarded-For` 首跳合法 IP → `X-Real-IP` → socket 对端 IP）
+  - `MONITOR_PROXY=CaddyV2`（允许连接后端的反向代理容器名或内网 IP，支持逗号分隔多个代理；`nas_server.py` 使用带 30 秒 TTL 缓存、5 分钟 DNS 故障兜底与单飞刷新的 `socket.getaddrinfo` 校验来源 IP，并安全解析 `CF-Connecting-IP` → `X-Forwarded-For` 首跳合法 IP → `X-Real-IP` → socket 对端 IP）
   - `MONITOR_TRUST_PROXY=1`（信任反代覆写的转发 IP 请求头用于登录、订阅限流与下游设备监控；`server.py` 不可信直连下默认严格忽略转发头防伪造）
 - 会话 Cookie 自动升级为 `__Secure-vps_monitor; Path=/gate/; HttpOnly; SameSite=Strict; Secure`，且所有 HTTPS 响应自动附加 `Strict-Transport-Security: max-age=31536000; includeSubDomains`（HSTS）。
 

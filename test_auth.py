@@ -582,7 +582,8 @@ class AuthHttpIntegrationTests(unittest.TestCase):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
 
-        with patch.object(mod.socket, 'gethostbyname', return_value='127.0.0.1'):
+        with patch.object(mod, '_resolve_target_ips', return_value={'127.0.0.1'}):
+            mod.PROXY_RESOLVER.clear()
             httpd = self._start_server(mod.SiteHandler)
             port = httpd.server_port
             base_hdrs = {
@@ -618,12 +619,164 @@ class AuthHttpIntegrationTests(unittest.TestCase):
                                body={'id': 'x'}, headers=attacker)
             self.assertEqual(res.status, 429)
 
-            # Legitimate different client IP can still log in cleanly and gets __Secure cookie + HSTS
-            res, _ = self._req(port, 'POST', '/gate/login', body=self.password,
-                               content_type='text/plain', headers=legit)
+            # Static assets must NEVER be rejected with 403 or 429 even when rate-limited or after login bursts
+            for static_path in ('/', '/app.js', '/site.css', '/manifest.webmanifest'):
+                res, _ = self._req(port, 'GET', static_path, headers={**base_hdrs, 'CF-Connecting-IP': '198.51.100.10'})
+                self.assertEqual(res.status, 200, f'Static asset {static_path} must not be blocked')
+
+            # Repeated valid logins from legitimate IP never trigger rate limit or static 403
+            for _ in range(10):
+                res, _ = self._req(port, 'POST', '/gate/login', body=self.password,
+                                   content_type='text/plain', headers=legit)
+                self.assertEqual(res.status, 200)
+                self.assertIn('Secure', res.getheader('Set-Cookie'))
+                self.assertEqual(res.getheader('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains')
+            for static_path in ('/app.js', '/site.css', '/'):
+                res, _ = self._req(port, 'GET', static_path, headers={**base_hdrs, 'CF-Connecting-IP': '198.51.100.20'})
+                self.assertEqual(res.status, 200)
+
+    def test_nas_proxy_resolver_cache_stale_fallback_multi_ip_and_concurrency(self):
+        nas_path = ROOT / 'nas_server.py'
+        if not nas_path.is_file():
+            nas_path = ROOT / 'deployment' / 'unraid' / 'nas_server.py'
+        self.assertTrue(nas_path.is_file())
+
+        with patch.object(enrollment, 'public_url', return_value='https://mantispa.example.com'):
+            spec = importlib.util.spec_from_file_location('test_auth_nas_cache_mod', nas_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+        def _make_gai(*ips):
+            return [(mod.socket.AF_INET, mod.socket.SOCK_STREAM, 6, '', (ip, 0)) for ip in ips]
+
+        # 1. Single-flight caching under concurrent load: 20 threads -> only 1 getaddrinfo call
+        calls = {'count': 0}
+        gate_ev = threading.Event()
+
+        def slow_gai(host, *args, **kwargs):
+            calls['count'] += 1
+            gate_ev.wait(timeout=0.05)
+            return _make_gai('192.0.2.10', '192.0.2.11')
+
+        resolver = mod.ProxyResolver(
+            'cloudflared-proxy',
+            cache_ttl=30.0,
+            stale_ttl=300.0,
+            miss_refresh_interval=1.0,
+            error_retry_interval=5.0,
+        )
+        results = []
+        with patch.object(mod.socket, 'getaddrinfo', side_effect=slow_gai):
+            threads = [
+                threading.Thread(target=lambda: results.append(resolver.is_trusted_peer('192.0.2.10')))
+                for _ in range(20)
+            ]
+            for t in threads:
+                t.start()
+            gate_ev.set()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(results), 20)
+        self.assertTrue(all(results))
+        self.assertEqual(calls['count'], 1, 'Concurrent burst must share a single DNS lookup')
+        # Second IP from multi-IP A record is trusted immediately from cache (0 extra DNS calls)
+        with patch.object(mod.socket, 'getaddrinfo', side_effect=AssertionError('must hit cache')):
+            self.assertTrue(resolver.is_trusted_peer('192.0.2.11'))
+
+        # 2. Unauthorized peer rejected and rate-limited against DNS flood
+        fake_now = [1000.0]
+        dns_state = {'ips': ['192.0.2.10'], 'fail': False, 'calls': 0}
+
+        def controlled_gai(host, *args, **kwargs):
+            dns_state['calls'] += 1
+            if dns_state['fail']:
+                raise mod.socket.gaierror(-3, 'Temporary failure in name resolution')
+            return _make_gai(*dns_state['ips'])
+
+        r2 = mod.ProxyResolver(
+            'cloudflared-proxy',
+            cache_ttl=30.0,
+            stale_ttl=300.0,
+            miss_refresh_interval=1.0,
+            error_retry_interval=5.0,
+        )
+        with patch.object(mod.time, 'monotonic', side_effect=lambda: fake_now[0]), \
+                patch.object(mod.socket, 'getaddrinfo', side_effect=controlled_gai):
+            self.assertTrue(r2.is_trusted_peer('192.0.2.10'))
+            self.assertEqual(dns_state['calls'], 1)
+
+            # Unknown IP triggers at most 0 refresh within 1s cooldown after last_attempt
+            self.assertFalse(r2.is_trusted_peer('198.51.100.99'))
+            self.assertEqual(dns_state['calls'], 1)
+
+            # Proxy container recreated with new IP after >1s -> immediate miss-refresh picks up new IP!
+            fake_now[0] += 2.0
+            dns_state['ips'] = ['192.0.2.25']
+            self.assertTrue(r2.is_trusted_peer('192.0.2.25'))
+            self.assertEqual(dns_state['calls'], 2)
+
+            # Cache expires (t + 35s) while DNS transiently fails -> stale fallback preserves trust (no false 403!)
+            fake_now[0] += 35.0
+            dns_state['fail'] = True
+            self.assertTrue(r2.is_trusted_peer('192.0.2.25'))
+            self.assertEqual(dns_state['calls'], 3)
+
+            # Within error_retry_interval (5s), repeated requests serve stale cache with 0 extra DNS calls!
+            fake_now[0] += 2.0
+            for _ in range(10):
+                self.assertTrue(r2.is_trusted_peer('192.0.2.25'))
+            self.assertEqual(dns_state['calls'], 3)
+
+            # After error_retry_interval (5s), DNS recovers -> cache refreshes cleanly
+            fake_now[0] += 4.0
+            dns_state['fail'] = False
+            self.assertTrue(r2.is_trusted_peer('192.0.2.25'))
+            self.assertEqual(dns_state['calls'], 4)
+
+            # Past stale_ttl (301s) with persistent DNS outage -> fails closed (False / 403)
+            fake_now[0] += 305.0
+            dns_state['fail'] = True
+            self.assertFalse(r2.is_trusted_peer('192.0.2.25'))
+
+        # 3. Literal IP & comma-separated MONITOR_PROXY skips DNS for literals
+        r_lit = mod.ProxyResolver('192.0.2.50, 192.0.2.51')
+        with patch.object(mod.socket, 'getaddrinfo', side_effect=AssertionError('literal IP must not call DNS')):
+            self.assertTrue(r_lit.is_trusted_peer('192.0.2.50'))
+            self.assertTrue(r_lit.is_trusted_peer('192.0.2.51'))
+            self.assertFalse(r_lit.is_trusted_peer('192.0.2.52'))
+
+        # 4. End-to-end HTTP test through SiteHandler: DNS transient failure after warmup never returns 403 on /app.js
+        mod.PROXY = 'cloudflared-proxy'
+        mod.PROXY_RESOLVER.clear()
+        gai_state = {'fail': False, 'calls': 0}
+
+        def http_resolve(target):
+            gai_state['calls'] += 1
+            if gai_state['fail']:
+                raise mod.socket.gaierror(-3, 'Temporary failure in name resolution')
+            return {'127.0.0.1'}
+
+        with patch.object(mod, '_resolve_target_ips', side_effect=http_resolve):
+            httpd = self._start_server(mod.SiteHandler)
+            port = httpd.server_port
+            hdrs = {'Host': 'mantispa.example.com', 'X-Forwarded-Proto': 'https'}
+            # Warm cache with initial request
+            res, _ = self._req(port, 'GET', '/app.js', headers=hdrs)
             self.assertEqual(res.status, 200)
-            self.assertIn('Secure', res.getheader('Set-Cookie'))
-            self.assertEqual(res.getheader('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains')
+            self.assertEqual(gai_state['calls'], 1)
+            # Subsequent requests hit cache (0 additional DNS calls)
+            for _ in range(5):
+                res, _ = self._req(port, 'GET', '/app.js', headers=hdrs)
+                self.assertEqual(res.status, 200)
+            self.assertEqual(gai_state['calls'], 1)
+            # Force cache expiry while DNS fails -> stale fallback still serves 200 on /app.js!
+            mod.PROXY_RESOLVER._fetched_at -= (mod.PROXY_CACHE_TTL + 5.0)
+            gai_state['fail'] = True
+            res, _ = self._req(port, 'GET', '/app.js', headers=hdrs)
+            self.assertEqual(res.status, 200)
+            # Health check on 127.0.0.1 always returns 200 even if DNS is broken
+            res, _ = self._req(port, 'GET', '/health')
+            self.assertEqual(res.status, 200)
 
 
 if __name__ == '__main__':

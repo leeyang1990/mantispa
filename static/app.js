@@ -644,37 +644,112 @@ function setTheme(value){
   syncThemeColor(theme);
   for(const item of lookItems)item.setAttribute('aria-pressed',String(item.dataset.look===theme));
 }
+const REQ_TIMEOUT_MS=15000;
+const META_TIMEOUT_MS=10000;
+const waitMs=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function isTimeoutErr(err){
+  return err?.name==='TimeoutError'||err?.name==='AbortError';
+}
+function describeNetError(err,fallback='网络连接异常，请稍后重试'){
+  if(err?.httpStatus){
+    const s=err.httpStatus;
+    if(s===403)return '请求被网关或服务端拒绝 (HTTP 403)，请刷新页面后重试';
+    if(s===429)return '尝试过多，请稍后再试';
+    if(s===502||s===503||s===504)return `服务或隧道暂时不可用 (HTTP ${s})，请稍后重试`;
+    return `服务端返回异常 (HTTP ${s})，请稍后重试`;
+  }
+  if(isTimeoutErr(err))return '请求超时（隧道或网络响应较慢），请稍后重试';
+  return fallback;
+}
+function cancelPendingPoll(){
+  generation++;
+  clearTimeout(timer);
+  request?.abort();
+  request=null;
+}
+function finishLoginPoll(){
+  cancelPendingPoll();
+  return poll({retries:1});
+}
 function schedule(){
   clearTimeout(timer);
   timer=setTimeout(poll,10000);
 }
-async function poll(){
-  if(request||pending)return;
+async function poll({retries=0,initial=false}={}){
+  if(request||pending)return false;
   const current=generation;
-  const controller=request=new AbortController();
-  const abort=setTimeout(()=>controller.abort(),6000);
+  let lastErr=null;
   try{
-    const r=await fetch('/gate/status',{cache:'no-store',signal:controller.signal});
-    if(current!==generation)return;
-    if(r.status===401)return login(data?'登录已过期':'');
-    if(!r.ok)throw Error();
-    const d=await r.json();
-    if(current===generation)render(d);
-  }catch{
-    if(current!==generation)return;
-    if(!data)return login('连接失败，请稍后重试');
-    render({...data,disconnected:true});
+    for(let attempt=0;attempt<=retries;attempt++){
+      const controller=request=new AbortController();
+      let timedOut=false;
+      const abort=setTimeout(()=>{timedOut=true;controller.abort();},REQ_TIMEOUT_MS);
+      try{
+        const r=await fetch('/gate/status',{cache:'no-store',signal:controller.signal});
+        if(current!==generation)return false;
+        if(r.status===401){
+          if(!initial||$('#loginWrap').hidden||data)login(data?'登录已过期':'');
+          return false;
+        }
+        if(!r.ok){
+          const e=Error('HTTP '+r.status);
+          e.httpStatus=r.status;
+          throw e;
+        }
+        const d=await r.json();
+        if(current===generation){render(d);return true;}
+        return false;
+      }catch(err){
+        if(current!==generation)return false;
+        if(timedOut&&err?.name==='AbortError'){
+          const te=Error('timeout');te.name='TimeoutError';lastErr=te;
+        }else{
+          lastErr=err;
+        }
+        const retryable=!err?.httpStatus||err.httpStatus>=500;
+        if(attempt<retries&&retryable){
+          clearTimeout(abort);
+          if(request===controller)request=null;
+          await waitMs(400);
+          if(current!==generation)return false;
+          continue;
+        }
+        if(!data){
+          // On initial cold-start probe, quietly open login without showing a misleading
+          // red error while the user may already be pasting or typing credentials.
+          if(initial){
+            if($('#loginWrap').hidden)login('');
+          }else{
+            login(describeNetError(lastErr));
+          }
+        }else{
+          render({...data,disconnected:true});
+        }
+        return false;
+      }finally{
+        clearTimeout(abort);
+        if(request===controller)request=null;
+      }
+    }
+    return false;
   }finally{
-    clearTimeout(abort);
-    if(current===generation){request=null;if(data)schedule();}
+    if(current===generation&&data)schedule();
   }
 }
 async function api(path,body){
   const options=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
-  const r=await fetch('/gate/'+path,{...options,cache:'no-store',signal:AbortSignal.timeout(6000)});
+  let r;
+  try{
+    r=await fetch('/gate/'+path,{...options,cache:'no-store',signal:AbortSignal.timeout(REQ_TIMEOUT_MS)});
+  }catch(err){
+    throw Error(describeNetError(err));
+  }
   if(r.status===401){login('登录已过期'); throw Error('登录已过期');}
-  const result=await r.json();
-  if(!r.ok)throw Error(result.error||'无法保存，请稍后重试');
+  const result=await r.json().catch(()=>({}));
+  if(!r.ok){
+    const fallback=r.status===403?'请求被拒绝 (HTTP 403)':r.status>=500?`服务暂时不可用 (HTTP ${r.status})`:'无法保存，请稍后重试';
+    throw Error(result.error||fallback);
+  }
   return result;
 }
 function warn(message){
@@ -832,26 +907,53 @@ async function copyCommand(){
   finally{button.disabled=false;}
 }
 $('#lan-note').hidden=location.protocol!=='http:'||['localhost','127.0.0.1'].includes(location.hostname);
+if($('#password'))$('#password').addEventListener('input',()=>{$('#error').hidden=true;});
+if($('#totpCode'))$('#totpCode').addEventListener('input',()=>{$('#totpError').hidden=true;});
 $('#login').onsubmit=async e=>{
   e.preventDefault();
   const button=$('#loginSubmit')||$('#login button[type="submit"]');
   if(button.disabled)return;
+  const pw=$('#password').value;
+  cancelPendingPoll();
   button.disabled=true;$('#error').hidden=true;
   try{
-    const response=await fetch('/gate/login',{method:'POST',headers:{'Content-Type':'text/plain'},body:$('#password').value,signal:AbortSignal.timeout(6000)});
-    $('#password').value='';
+    let response=null;
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        response=await fetch('/gate/login',{method:'POST',headers:{'Content-Type':'text/plain'},body:pw,cache:'no-store',signal:AbortSignal.timeout(REQ_TIMEOUT_MS)});
+        if(attempt===0&&(response.status===502||response.status===503||response.status===504)){
+          await waitMs(400);
+          continue;
+        }
+        break;
+      }catch(err){
+        if(attempt===0&&!isTimeoutErr(err)){
+          await waitMs(400);
+          continue;
+        }
+        throw err;
+      }
+    }
     let body={};
     try{body=await response.json();}catch{}
     if(!response.ok){
-      const msg=body?.error||(response.status===429?'尝试过多，请稍后再试':response.status===401?'密码错误':response.status===403?'密码登录已禁用':'登录失败');
+      if(response.status===401||response.status===403||response.status===429)$('#password').value='';
+      const msg=body?.error||(
+        response.status===429?'尝试过多，请稍后再试':
+        response.status===401?'密码错误':
+        response.status===403?'请求被网关或服务端拒绝 (HTTP 403)，请刷新页面后重试':
+        response.status>=500?`服务或隧道暂时不可用 (HTTP ${response.status})，请稍后重试`:
+        `登录失败 (HTTP ${response.status})`
+      );
       return login(msg);
     }
+    $('#password').value='';
     if(body?.requiresTotp&&body?.challenge){
       showTotpStep(body.challenge);
       return;
     }
-    await poll();
-  }catch{login('连接失败，请稍后重试');}
+    await finishLoginPoll();
+  }catch(err){login(describeNetError(err));}
   finally{button.disabled=false;}
 };
 $('#logout').innerHTML=icon('logout');
@@ -859,7 +961,7 @@ $('#logout').onclick=async()=>{
   generation++;clearTimeout(timer);request?.abort();request=null;
   login();
   try{
-    const result=await fetch('/gate/logout',{method:'POST',signal:AbortSignal.timeout(6000)});
+    const result=await fetch('/gate/logout',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(REQ_TIMEOUT_MS)});
     if(!result.ok)throw Error();
   }catch{login('连接失败，登录可能仍有效，请在恢复后重新退出');}
 };
@@ -1151,10 +1253,15 @@ function setSubBanner(msg='',isError=false){
 
 async function subApi(path,body){
   const opts=body!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
-  const r=await fetch('/gate/subs'+(path?'/'+path:''),{...opts,cache:'no-store',signal:AbortSignal.timeout(20000)});
+  let r;
+  try{
+    r=await fetch('/gate/subs'+(path?'/'+path:''),{...opts,cache:'no-store',signal:AbortSignal.timeout(20000)});
+  }catch(err){
+    throw Error(describeNetError(err));
+  }
   if(r.status===401){login('登录已过期');throw Error('登录已过期');}
-  const json=await r.json();
-  if(!r.ok)throw Error(json.error||'操作失败，请稍后重试');
+  const json=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(json.error||(r.status>=500?`服务暂时不可用 (HTTP ${r.status})`:'操作失败，请稍后重试'));
   return json;
 }
 
@@ -2627,7 +2734,7 @@ function applyLoginAuthMeta(){
 
 async function loadAuthMeta(){
   try{
-    const r=await fetch('/gate/auth/meta',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+    const r=await fetch('/gate/auth/meta',{cache:'no-store',signal:AbortSignal.timeout(META_TIMEOUT_MS)});
     if(r.ok){
       const m=await r.json();
       if(m&&typeof m==='object'){
@@ -2681,11 +2788,15 @@ async function startPasskeyLogin(){
     $('#error').hidden=false;
     return;
   }
+  cancelPendingPoll();
   btn.disabled=true;
   try{
-    const optRes=await fetch('/gate/auth/passkey/login/options',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(8000)});
+    const optRes=await fetch('/gate/auth/passkey/login/options',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(REQ_TIMEOUT_MS)});
     const opts=await optRes.json().catch(()=>({}));
-    if(!optRes.ok)throw Error(opts.error||'无法获取通行密钥登录挑战');
+    if(!optRes.ok){
+      const msg=opts.error||(optRes.status===403?'请求被网关或服务端拒绝 (HTTP 403)，请刷新页面后重试':optRes.status>=500?`服务或隧道暂时不可用 (HTTP ${optRes.status})，请稍后重试`:'无法获取通行密钥登录挑战');
+      throw Error(msg);
+    }
     const pubKey={
       challenge:b64uToBytes(opts.challenge),
       rpId:opts.rpId,
@@ -2697,7 +2808,13 @@ async function startPasskeyLogin(){
         ...(c.transports?.length?{transports:c.transports}:{}),
       })),
     };
-    const cred=await navigator.credentials.get({publicKey:pubKey});
+    let cred;
+    try{
+      cred=await navigator.credentials.get({publicKey:pubKey});
+    }catch(werr){
+      if(werr?.name==='AbortError'||werr?.name==='NotAllowedError')throw Error('已取消通行密钥验证');
+      throw Error(werr?.message||'通行密钥验证失败');
+    }
     if(!cred)throw Error('未返回通行密钥凭据');
     const payload={
       id:cred.id,
@@ -2715,17 +2832,16 @@ async function startPasskeyLogin(){
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify(payload),
       cache:'no-store',
-      signal:AbortSignal.timeout(8000),
+      signal:AbortSignal.timeout(REQ_TIMEOUT_MS),
     });
     const verBody=await verRes.json().catch(()=>({}));
     if(!verRes.ok){
-      const msg=verRes.status===429?'尝试过多，请稍后再试':(verBody.error||'通行密钥验证失败');
+      const msg=verRes.status===429?'尝试过多，请稍后再试':(verBody.error||(verRes.status===403?'请求被网关或服务端拒绝 (HTTP 403)，请刷新页面后重试':verRes.status>=500?`服务或隧道暂时不可用 (HTTP ${verRes.status})，请稍后重试`:'通行密钥验证失败'));
       throw Error(msg);
     }
-    await poll();
+    await finishLoginPoll();
   }catch(err){
-    const cancelled=err?.name==='AbortError'||err?.name==='NotAllowedError';
-    $('#error').textContent=cancelled?'已取消通行密钥验证':(err?.message||'通行密钥登录失败');
+    $('#error').textContent=isTimeoutErr(err)||err instanceof TypeError?describeNetError(err):(err?.message||'通行密钥登录失败');
     $('#error').hidden=false;
   }finally{
     btn.disabled=false;
@@ -2736,10 +2852,15 @@ async function authApi(path,body){
   const opts=body!==undefined
     ?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}
     :{};
-  const r=await fetch('/gate/auth'+(path?'/'+path:''),{...opts,cache:'no-store',signal:AbortSignal.timeout(15000)});
+  let r;
+  try{
+    r=await fetch('/gate/auth'+(path?'/'+path:''),{...opts,cache:'no-store',signal:AbortSignal.timeout(REQ_TIMEOUT_MS)});
+  }catch(err){
+    throw Error(describeNetError(err));
+  }
   if(r.status===401){login('登录已过期');throw Error('登录已过期');}
   const json=await r.json().catch(()=>({}));
-  if(!r.ok)throw Error(json.error||(r.status===429?'尝试过多，请稍后再试':'操作失败，请稍后重试'));
+  if(!r.ok)throw Error(json.error||(r.status===429?'尝试过多，请稍后再试':r.status>=500?`服务暂时不可用 (HTTP ${r.status})`:'操作失败，请稍后重试'));
   return json;
 }
 
@@ -3035,6 +3156,7 @@ if($('#totpForm'))$('#totpForm').onsubmit=async e=>{
   e.preventDefault();
   const btn=$('#totpSubmit');
   if(!btn||btn.disabled)return;
+  cancelPendingPoll();
   btn.disabled=true;$('#totpError').hidden=true;
   try{
     const r=await fetch('/gate/auth/totp/verify',{
@@ -3042,11 +3164,11 @@ if($('#totpForm'))$('#totpForm').onsubmit=async e=>{
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({challenge:pendingTotpChallenge,code:$('#totpCode').value.trim()}),
       cache:'no-store',
-      signal:AbortSignal.timeout(8000),
+      signal:AbortSignal.timeout(REQ_TIMEOUT_MS),
     });
     const res=await r.json().catch(()=>({}));
     if(!r.ok){
-      const msg=r.status===429?'尝试过多，请稍后再试':(res.error||'验证码不正确');
+      const msg=r.status===429?'尝试过多，请稍后再试':(res.error||(r.status===403?'请求被网关或服务端拒绝 (HTTP 403)，请刷新页面后重试':r.status>=500?`服务或隧道暂时不可用 (HTTP ${r.status})，请稍后重试`:'验证码不正确'));
       $('#totpError').textContent=msg;
       $('#totpError').hidden=false;
       $('#totpCode').select();
@@ -3056,13 +3178,13 @@ if($('#totpForm'))$('#totpForm').onsubmit=async e=>{
     if(res.usedRecoveryCode)pendingRecoveryNotice=res.recoveryRemaining;
     $('#totpCode').value='';
     $('#totpForm').hidden=true;
-    await poll();
+    await finishLoginPoll();
     if(pendingRecoveryNotice!=null){
       toast(`已使用一次性恢复码登录，剩余 ${pendingRecoveryNotice} 个恢复码`);
       pendingRecoveryNotice=null;
     }
-  }catch{
-    $('#totpError').textContent='连接失败，请稍后重试';
+  }catch(err){
+    $('#totpError').textContent=describeNetError(err);
     $('#totpError').hidden=false;
   }finally{btn.disabled=false;}
 };
@@ -3109,4 +3231,4 @@ if($('#authSecurityBody'))$('#authSecurityBody').onclick=async e=>{
 };
 
 registerSW();
-poll();
+poll({initial:true});
