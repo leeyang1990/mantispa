@@ -558,6 +558,117 @@ class Private(unittest.TestCase):
         self.assertEqual(request('/gate/logout',b'',headers)[0].status,200)
         self.assertEqual(request(status,headers=headers)[0].status,401)
 
+    def test_service_reorder_validation_persistence_and_mixed_types(self):
+        import catalog
+        m=self.service()
+        push_sid=self.add_agent(m,name='Probe VPS',limit=200,day=3,zone='UTC',port=8443)
+        tcp_sid=m.change(dict(action='add',kind='vps',name='TCP Node',
+                              connection={'tcp':'192.0.2.99:443'},revision=m.view()['revision']))
+        initial=['bandwagon','huanacloud','dmit','jms',push_sid,tcp_sid]
+        self.assertEqual([c['id'] for c in m.view()['cards']],initial)
+        rev=m.view()['revision']
+
+        # Invalid reorder inputs must be rejected without mutating revision or order
+        for bad in [
+            dict(action='reorder',order=initial,revision=rev-1),
+            dict(action='reorder',order=initial,revision=True),
+            dict(action='reorder',order=[],revision=rev),
+            dict(action='reorder',order=['dmit','dmit'],revision=rev),
+            dict(action='reorder',order=['dmit','nonexistent'],revision=rev),
+            dict(action='reorder',order='dmit',revision=rev),
+            dict(action='reorder',order=[123],revision=rev),
+            dict(action='reorder',order=['dmit'],revision=rev,extra='bad'),
+            dict(action='reorder',order=['dmit'],revision=rev,connection={'tcp':'192.0.2.1:443'}),
+        ]:
+            with self.assertRaises(catalog.Invalid):
+                m.change(bad)
+        self.assertEqual(m.view()['revision'],rev)
+        self.assertEqual([c['id'] for c in m.view()['cards']],initial)
+
+        # Atomic persistence failure must leave in-memory state untouched
+        with patch('monitor.save',side_effect=OSError):
+            with self.assertRaises(OSError):
+                m.change(dict(action='reorder',order=['dmit','huanacloud','jms',push_sid,tcp_sid,'bandwagon'],revision=rev))
+        self.assertEqual(m.view()['revision'],rev)
+        self.assertEqual([c['id'] for c in m.view()['cards']],initial)
+
+        # Full reorder across SSH + JMS + push agent + TCP-only services
+        full_order=['dmit','huanacloud','jms',push_sid,tcp_sid,'bandwagon']
+        changed=m.change(dict(action='reorder',order=full_order,revision=rev))
+        self.assertEqual(changed,'order')
+        self.assertEqual(m.view()['revision'],rev+1)
+        self.assertEqual([c['id'] for c in m.view()['cards']],full_order)
+        self.assertEqual((self.base/'state/status.json').stat().st_mode & 0o777,0o600)
+
+        # Partial reorder appends unlisted existing services in original relative order
+        changed=m.change(dict(action='reorder',order=[tcp_sid,'dmit'],revision=rev+1))
+        self.assertEqual(changed,'order')
+        expected_partial=[tcp_sid,'dmit','huanacloud','jms',push_sid,'bandwagon']
+        self.assertEqual([c['id'] for c in m.view()['cards']],expected_partial)
+        self.assertIn(tcp_sid,m.tcp)
+        self.assertIn('dmit',m.jobs)
+        self.assertIn('jms',m.jobs)
+
+        # Restart persistence
+        m.close()
+        m=self.service()
+        self.assertEqual([c['id'] for c in m.view()['cards']],expected_partial)
+        self.assertEqual(m.view()['revision'],rev+2)
+
+        # Empty services list reorder is a clean no-op
+        m.close()
+        (self.base/'state/status.json').unlink()
+        (self.private/'sources.json').unlink()
+        m=self.service()
+        self.assertEqual(m.view()['cards'],[])
+        self.assertEqual(m.change(dict(action='reorder',order=[],revision=0)),'order')
+        self.assertEqual(m.view()['cards'],[])
+
+    def test_http_service_reorder(self):
+        httpd=server.Server(('127.0.0.1',0),server.Handler)
+        self.addCleanup(httpd.server_close)
+        httpd.gate=access.Access()
+        httpd.monitor=self.service()
+        threading.Thread(target=httpd.serve_forever,args=(0.02,),daemon=True).start()
+        self.addCleanup(httpd.shutdown)
+        def req(path,body=None,headers=None):
+            conn=http.client.HTTPConnection('127.0.0.1',httpd.server_port,timeout=2)
+            base_hdr={'Origin':f'http://127.0.0.1:{httpd.server_port}'}
+            if body is not None:
+                if isinstance(body,dict):
+                    body=json.dumps(body).encode()
+                    base_hdr['Content-Type']='application/json'
+                else:
+                    base_hdr['Content-Type']='text/plain'
+            conn.request('GET' if body is None else 'POST',path,body,{**base_hdr,**(headers or {})})
+            res=conn.getresponse()
+            raw=res.read()
+            conn.close()
+            return res,raw
+
+        # Unauthenticated reorder rejected
+        self.assertEqual(req('/gate/services',{'action':'reorder','order':['dmit'],'revision':0})[0].status,401)
+        res,_=req('/gate/login',self.password)
+        self.assertEqual(res.status,200)
+        hdr={'Cookie':res.getheader('Set-Cookie').split(';')[0]}
+
+        desired=['dmit','huanacloud','jms','bandwagon']
+        res,raw=req('/gate/services',{'action':'reorder','order':desired,'revision':0},hdr)
+        self.assertEqual(res.status,200)
+        body=json.loads(raw)
+        self.assertEqual(body['changed'],'order')
+        self.assertEqual(body['revision'],1)
+        self.assertEqual([c['id'] for c in body['cards']],desired)
+
+        # /gate/status reflects new order
+        res,raw=req('/gate/status',headers=hdr)
+        self.assertEqual(res.status,200)
+        self.assertEqual([c['id'] for c in json.loads(raw)['cards']],desired)
+
+        # Stale revision and invalid ID return 409
+        self.assertEqual(req('/gate/services',{'action':'reorder','order':desired,'revision':0},hdr)[0].status,409)
+        self.assertEqual(req('/gate/services',{'action':'reorder','order':['dmit','bad_id'],'revision':1},hdr)[0].status,409)
+
 
 if __name__=='__main__':
     unittest.main()

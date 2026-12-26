@@ -19,6 +19,8 @@ const icons={
   chip:'M3 4h18v6H3z M3 14h18v6H3z M7 7h1 M7 17h1'
 };
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true" class="ico i-${k}"><path d="${icons[k]}"/></svg>`;
+const CHEV_UP='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>';
+const CHEV_DN='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
 const num=Number.isFinite;
 const fmt=(v,div=1,places=2)=>num(v)?(v/div).toFixed(places):'—';
 const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -63,7 +65,7 @@ function registerSW(){
 }
 const tunnel=()=>['tunnel','mixed'].includes(latest(data)?.route);
 const tcpTitle=()=>tunnel()?'隧道建连':'TCP 延迟';
-let theme='glass',data=null,view='',selected=null,fromDetail=false,pending=false,revision=0;
+let theme='glass',data=null,view='',selected=null,fromDetail=false,pending=false,revision=0,dragServiceId=null;
 let timer,request,generation=0;
 const cardFor=id=>data?.cards.find(c=>c.id===id);
 const isJ=c=>c.kind==='jms';
@@ -444,15 +446,54 @@ function readOnlyHelp(){
     <code>${address}</code><p>此地址仅限该主机使用，请勿在当前设备打开。</p>`;
 }
 function manager(){
-  if(!data||data.readOnly)return;
-  const rows=data.cards.map(c=>{
+  const hint=$('#manageHint');
+  if(!data||data.readOnly){
+    if(hint)hint.hidden=true;
+    return;
+  }
+  const cards=data.cards,canSort=cards.length>1;
+  if(hint)hint.hidden=!canSort;
+  const rows=cards.map((c,idx)=>{
     const source=c.missing?'来源失效':isJ(c)?'Just My Socks':c.push?'Linux VPS · 只读探针':c.probe?'Linux VPS · 已接入':'VPS · TCP';
-    const name=esc(c.name);
-    return `<li><div><strong>${name}</strong><small>${source}</small></div>
-      ${c.missing?'':`<button id="edit-${c.id}" data-edit="${c.id}" aria-label="编辑 ${name}">编辑</button>`}
-      <button id="remove-${c.id}" data-remove="${c.id}" aria-label="移除 ${name}">移除</button></li>`;
+    const id=esc(c.id),name=esc(c.name),numStr=String(idx+1).padStart(2,'0');
+    const orderControls=canSort?`<span class="svc-order-btns">
+      <button type="button" class="sub-icon-btn svc-move-btn" data-service-move="up" data-id="${id}" ${idx===0?'disabled':''} title="上移" aria-label="上移 ${name}">${CHEV_UP}</button>
+      <button type="button" class="sub-icon-btn svc-move-btn" data-service-move="down" data-id="${id}" ${idx===cards.length-1?'disabled':''} title="下移" aria-label="下移 ${name}">${CHEV_DN}</button>
+    </span>`:'';
+    return `<li class="svc-row" data-service-id="${id}"${canSort?' draggable="true"':''}>
+      <span class="svc-rank" aria-hidden="true">${canSort?'<span class="svc-drag-handle" title="拖拽调整排序">⋮⋮</span>':''}<span class="svc-index">${numStr}</span></span>
+      <div class="svc-info"><strong>${name}</strong><small>${source}</small></div>
+      <div class="svc-controls">
+        ${orderControls}
+        <span class="svc-row-ops">
+          ${c.missing?'':`<button type="button" id="edit-${id}" data-edit="${id}" aria-label="编辑 ${name}">编辑</button>`}
+          <button type="button" id="remove-${id}" data-remove="${id}" aria-label="移除 ${name}">移除</button>
+        </span>
+      </div></li>`;
   }).join('');
   $('#manage').innerHTML=rows?`<ul class="services">${rows}</ul>`:'<p>尚未添加服务，选择上方的服务类型即可开始。</p>';
+}
+function syncCardsDOM(){
+  if(!data)return;
+  const cardsEl=$('#cards');
+  for(const el of [...cardsEl.children]) if(!cardFor(el.id)) el.remove();
+  data.cards.forEach((c,idx)=>{
+    let el=document.getElementById(c.id);
+    if(!el){
+      el=document.createElement('article');
+      el.id=c.id;
+      el.tabIndex=0;
+      el.setAttribute('role','button');
+      el.setAttribute('aria-haspopup','dialog');
+    }
+    if(cardsEl.children[idx]!==el) cardsEl.insertBefore(el,cardsEl.children[idx]||null);
+    const [label,state]=statusFor(c);
+    el.setAttribute('aria-label',c.name+' '+label+' 详情');
+    el.className='card '+c.kind+(state.includes('bad')?' alert':'');
+    const focused=el.querySelector('button')===document.activeElement;
+    el.innerHTML=cardHTML(c);
+    if(focused)el.querySelector('button')?.focus({preventScroll:true});
+  });
 }
 function renderOverviewSummary(){
   const box=$('#overviewSummary');
@@ -536,6 +577,7 @@ function render(body){
   $('#loginWrap').hidden=true;
   $('#dashboard').hidden=false;
   $('#manageActions').hidden=$('#firstAdd').hidden=$('#manage').hidden=$('#subPolicyCard').hidden=!!data.readOnly;
+  if($('#manageHint'))$('#manageHint').hidden=!!data.readOnly||data.cards.length<2;
   $('#readOnlyNote').hidden=!data.readOnly;
   $('#readOnlyNote').innerHTML=data.readOnly?readOnlyHelp():'';
   $('#emptyNote').textContent=data.readOnly?'当前为只读模式，请打开设置查看管理方式。':'添加 Linux VPS 或 Just My Socks 开始监控。';
@@ -551,24 +593,7 @@ function render(body){
     if(!data.readOnly)loadSubs();
   }
   renderOverviewSummary();
-  for(const el of [...$('#cards').children]) if(!cardFor(el.id)) el.remove();
-  for(const c of data.cards){
-    let el=document.getElementById(c.id);
-    if(!el){
-      el=document.createElement('article');
-      el.id=c.id;
-      el.tabIndex=0;
-      el.setAttribute('role','button');
-      el.setAttribute('aria-haspopup','dialog');
-      $('#cards').append(el);
-    }
-    const [label,state]=statusFor(c);
-    el.setAttribute('aria-label',c.name+' '+label+' 详情');
-    el.className='card '+c.kind+(state.includes('bad')?' alert':'');
-    const focused=el.querySelector('button')===document.activeElement;
-    el.innerHTML=cardHTML(c);
-    if(focused)el.querySelector('button')?.focus({preventScroll:true});
-  }
+  syncCardsDOM();
   if(modal.open&&view==='details')details(selected,true);
   else if(modal.open&&view==='history')historyView(selected,true);
 }
@@ -579,6 +604,8 @@ function login(message=''){
   $('#subPolicyCard').hidden=true;
   $('#overviewSummary').hidden=true;
   resetSubsUI();
+  dragServiceId=null;
+  if($('#manageHint'))$('#manageHint').hidden=true;
   $('#manage').replaceChildren();
   delete document.documentElement.dataset.theme;
   syncThemeColor('glass');
@@ -837,13 +864,118 @@ for(const item of lookItems)item.onclick=()=>{
   render(data);
 };
 $('#close').onclick=goBack;
+function clearServiceDrag(){
+  dragServiceId=null;
+  document.querySelectorAll('.services .svc-row.dragging,.services .svc-row.drag-over-top,.services .svc-row.drag-over-bottom')
+    .forEach(el=>el.classList.remove('dragging','drag-over-top','drag-over-bottom'));
+}
+function restoreServiceMoveFocus(hint){
+  if(!hint)return;
+  const selector=(dir)=>`#manage button[data-service-move="${dir}"][data-id="${CSS.escape(hint.id)}"]`;
+  const primary=$(selector(hint.dir));
+  const fallback=$(selector(hint.dir==='up'?'down':'up'));
+  const target=primary&&!primary.disabled?primary:fallback&&!fallback.disabled?fallback:null;
+  target?.focus({preventScroll:true});
+}
+async function reorderServices(newOrder,focusHint=null){
+  if(pending||!data||data.readOnly)return;
+  const prevCards=data.cards;
+  const currentIds=prevCards.map(c=>c.id);
+  if(newOrder.length!==currentIds.length||newOrder.every((id,i)=>id===currentIds[i]))return;
+  const byId=new Map(prevCards.map(c=>[c.id,c]));
+  const optimistic=newOrder.map(id=>byId.get(id)).filter(Boolean);
+  if(optimistic.length!==prevCards.length)return;
+  const gen=++generation,rev=data.revision;
+  pending=true;request?.abort();request=null;
+  data={...data,cards:optimistic};
+  manager();
+  syncCardsDOM();
+  restoreServiceMoveFocus(focusHint);
+  try{
+    const d=await api('services',{action:'reorder',order:newOrder,revision:rev});
+    if(gen!==generation||!data)return;
+    render(d);
+    if(inSettings()){
+      manager();
+      restoreServiceMoveFocus(focusHint);
+    }
+    toast('已保存服务排序');
+  }catch(e){
+    if(gen!==generation||!data)return;
+    data={...data,cards:prevCards};
+    manager();
+    syncCardsDOM();
+    toast(e.message||'排序保存失败，已恢复原顺序');
+    setTimeout(()=>{if(data&&!pending)poll();},120);
+  }finally{
+    pending=false;
+    if(data)schedule();
+  }
+}
 $('#manageAdd').onclick=()=>editor();
 $('#manageJms').onclick=()=>editor(null,'jms');
 $('#manage').onclick=e=>{
   const b=e.target.closest('button');
-  if(b?.dataset.edit)editor(cardFor(b.dataset.edit));
-  else if(b?.dataset.remove)removeService(cardFor(b.dataset.remove));
+  if(!b||!data)return;
+  if(b.dataset.edit)editor(cardFor(b.dataset.edit));
+  else if(b.dataset.remove)removeService(cardFor(b.dataset.remove));
+  else if(b.dataset.serviceMove){
+    const ids=data.cards.map(c=>c.id);
+    const i=ids.indexOf(b.dataset.id);
+    const j=b.dataset.serviceMove==='up'?i-1:i+1;
+    if(i>=0&&j>=0&&j<ids.length){
+      [ids[i],ids[j]]=[ids[j],ids[i]];
+      reorderServices(ids,{id:b.dataset.id,dir:b.dataset.serviceMove});
+    }
+  }
 };
+$('#manage').addEventListener('dragstart',e=>{
+  if(pending||!data||data.readOnly||data.cards.length<2||e.target.closest('button')){e.preventDefault();return;}
+  const row=e.target.closest('.svc-row');
+  if(!row)return;
+  dragServiceId=row.dataset.serviceId;
+  row.classList.add('dragging');
+  e.dataTransfer.effectAllowed='move';
+  try{e.dataTransfer.setData('text/plain',dragServiceId);}catch{}
+});
+$('#manage').addEventListener('dragover',e=>{
+  const row=e.target.closest('.svc-row');
+  if(!row||!dragServiceId||!data||row.dataset.serviceId===dragServiceId)return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect='move';
+  for(const el of $('#manage').querySelectorAll('.svc-row.drag-over-top,.svc-row.drag-over-bottom')){
+    if(el!==row)el.classList.remove('drag-over-top','drag-over-bottom');
+  }
+  const rect=row.getBoundingClientRect(),mid=rect.top+rect.height/2;
+  const ids=data.cards.map(c=>c.id);
+  const from=ids.indexOf(dragServiceId),origTo=ids.indexOf(row.dataset.serviceId);
+  const after=e.clientY>mid||(Math.abs(e.clientY-mid)<1&&from<origTo);
+  row.classList.toggle('drag-over-bottom',after);
+  row.classList.toggle('drag-over-top',!after);
+});
+$('#manage').addEventListener('dragleave',e=>{
+  const row=e.target.closest('.svc-row');
+  if(row&&!row.contains(e.relatedTarget))row.classList.remove('drag-over-top','drag-over-bottom');
+});
+$('#manage').addEventListener('drop',e=>{
+  const row=e.target.closest('.svc-row');
+  if(!row||!dragServiceId||!data){clearServiceDrag();return;}
+  e.preventDefault();
+  const targetId=row.dataset.serviceId;
+  const rect=row.getBoundingClientRect(),mid=rect.top+rect.height/2;
+  const ids=data.cards.map(c=>c.id);
+  const from=ids.indexOf(dragServiceId),origTo=ids.indexOf(targetId);
+  const after=e.clientY>mid||(Math.abs(e.clientY-mid)<1&&from<origTo);
+  const sourceId=dragServiceId;
+  clearServiceDrag();
+  if(from<0||origTo<0||targetId===sourceId)return;
+  ids.splice(from,1);
+  let to=ids.indexOf(targetId);
+  if(after)to+=1;
+  ids.splice(to,0,sourceId);
+  reorderServices(ids);
+});
+$('#manage').addEventListener('dragend',clearServiceDrag);
 $('#edit').onclick=()=>editor(cardFor(selected));
 $('#add').onclick=$('#firstAdd').onclick=()=>editor();
 $('#cards').onclick=e=>{
@@ -1009,9 +1141,6 @@ async function loadSubs(){
     if(data&&!data.readOnly)setSubBanner('节点与订阅模块暂未就绪：'+e.message,true);
   }
 }
-
-const CHEV_UP='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>';
-const CHEV_DN='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
 
 function protoSubtitle(n){
   if(n.protocol==='vless'){

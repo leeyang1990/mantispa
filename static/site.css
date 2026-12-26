@@ -92,7 +92,7 @@ dialog header{padding:19px 21px 10px;justify-content:space-between;gap:10px;flex
 .manage-top{margin:6px 0 14px;font-size:14px}
 .services{list-style:none;padding:0;margin:0}
 .services li{display:flex;align-items:center;gap:7px;padding:12px 0;border-top:1px solid var(--edge)}
-.services li div{margin-right:auto;overflow-wrap:anywhere}
+.services li>.svc-info{flex:1;min-width:0;margin-right:auto;overflow-wrap:anywhere}
 .services strong{display:block;font-size:15px}
 .services small{font-size:12px}
 .services button{padding:8px 13px;font-weight:550;font-size:14px;color:var(--blue);background:var(--focus);flex:none}
@@ -1214,7 +1214,8 @@ html:not([data-theme]) main{padding:0;max-width:none;min-height:100dvh;display:g
 /* Settings Surface & Policy Row */
 #looks h2{font-size:15.5px;font-weight:640;letter-spacing:-.015em;color:var(--ink)}
 #looks .group{padding:22px 24px;margin-bottom:18px;border:1px solid var(--hairline-strong);box-shadow:var(--elevated-shadow);border-radius:16px}
-#looks .manage-top{margin:0 0 16px}
+#looks .manage-top{margin:0 0 16px;justify-content:space-between;gap:12px}
+.manage-head-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;min-width:0}
 .policy-setting-row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:6px 0 14px;border-bottom:1px solid var(--hairline);margin-bottom:12px}
 .policy-setting-row strong{display:block;font-size:14px;font-weight:600;color:var(--ink)}
 
@@ -1253,12 +1254,34 @@ html:not([data-theme]) main{padding:0;max-width:none;min-height:100dvh;display:g
 #manageAdd:hover,#firstAdd:hover,.actions button.primary:hover{background:var(--cta-bg-hover)}
 #manageJms{background:transparent;color:var(--ink);font-weight:550;font-size:13px;min-height:36px;padding:0 14px;border:1px solid var(--hairline-strong)}
 #manageJms:hover{background:var(--surface-recessed)}
-.services li{border-top:1px solid var(--hairline);padding:12px 0}
+.services{margin:0 -6px}
+.services li.svc-row{display:flex;align-items:center;gap:10px;border-top:1px solid var(--hairline);padding:11px 8px;border-radius:8px;transition:background .14s ease,opacity .14s ease,box-shadow .12s ease}
+.services li.svc-row:last-child{padding-bottom:11px}
+.services li.svc-row:hover{background:var(--surface-hover)}
+.services li.svc-row.dragging{opacity:.35;background:var(--surface-recessed)}
+.services li.svc-row.drag-over-top{box-shadow:inset 0 2.5px 0 var(--blue)}
+.services li.svc-row.drag-over-bottom{box-shadow:inset 0 -2.5px 0 var(--blue)}
+.svc-rank{display:inline-flex;align-items:center;gap:5px;user-select:none;flex:none;min-width:36px}
+.svc-drag-handle{display:inline-flex;align-items:center;justify-content:center;width:16px;height:24px;color:var(--muted);opacity:.34;cursor:grab;font-size:12px;letter-spacing:-1px;transition:opacity .14s ease}
+.services li.svc-row:hover .svc-drag-handle{opacity:.88}
+.svc-drag-handle:active{cursor:grabbing}
+.svc-index{font:500 11.5px/1 Menlo,Consolas,monospace;color:var(--muted);opacity:.68;font-variant-numeric:tabular-nums}
+.svc-controls{display:inline-flex;align-items:center;gap:8px;flex:none;margin-right:0}
+.svc-order-btns{display:inline-flex;align-items:center;gap:2px}
+.svc-row-ops{display:inline-flex;align-items:center;gap:6px}
 .services strong{font-size:14px;font-weight:600}
 .services button{background:transparent;color:var(--ink);border:1px solid var(--hairline-strong);font-size:12.5px;font-weight:550;padding:6px 12px}
 .services button:hover{box-shadow:none;background:var(--surface-recessed)}
+.services .svc-move-btn{min-width:30px;min-height:30px;padding:0;border-radius:7px;background:transparent;color:var(--muted);border:1px solid transparent}
+.services .svc-move-btn:hover:not(:disabled){background:var(--surface-recessed);border-color:var(--hairline-strong);color:var(--ink)}
+.services .svc-move-btn:disabled{opacity:.26}
 .services [data-remove]{border-color:transparent;color:var(--muted)}
 .services [data-remove]:hover{color:var(--dot-bad);background:color-mix(in srgb,var(--dot-bad) 8%,transparent)}
+[data-theme=activity] .services li.svc-row{padding:9px 8px;border-radius:0}
+[data-theme=activity] .services .svc-move-btn{padding:0;background:var(--card);border:1px solid var(--edge)}
+[data-theme=pixel] .services .svc-move-btn{padding:0;min-width:32px;min-height:32px}
+[data-theme=ink] .services .svc-move-btn{border:1px solid var(--ink)}
+[data-theme=ink] .services .svc-move-btn:disabled{opacity:.3}
 .styles-classic button{border:1px solid var(--hairline-strong);height:46px;font-size:13px;border-radius:10px}
 .styles-classic button:hover{background:var(--surface-hover)}
 .styles-classic button[aria-pressed=true]{background:var(--surface-recessed);border-color:var(--ink);font-weight:620}
@@ -1651,12 +1674,14 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 [data-theme=swiss] .sampletime{border-top:1px solid var(--edge);padding-top:10px;margin-top:auto}
 [data-theme=swiss] .nodes{flex:1;gap:10px;border-top:1px solid var(--edge);padding:12px 0}
 [data-theme=swiss] .node{background:var(--soft)}
-[data-theme=swiss] :is(.panel-surface,.sub-block,#looks .group,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.styles-flagship .theme-card,.styles-classic button,.sub-code,dialog){border-radius:0}
+[data-theme=swiss] :is(.panel-surface,.sub-block,#looks .group,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.styles-flagship .theme-card,.styles-classic button,.sub-code,dialog,.services li.svc-row,.services .svc-move-btn){border-radius:0}
+[data-theme=swiss] .services li.svc-row.drag-over-top{box-shadow:inset 0 2px 0 var(--orange)}
+[data-theme=swiss] .services li.svc-row.drag-over-bottom{box-shadow:inset 0 -2px 0 var(--orange)}
 [data-theme=swiss] .view-head h1{font-family:Menlo,Consolas,monospace;font-size:20px;letter-spacing:.04em;text-transform:uppercase}
 [data-theme=swiss] .theme-tier-label{font-family:Menlo,Consolas,monospace}
 
 /* Classic 7 Themes Shell Harmony */
-:is([data-theme=ascii],[data-theme=ink]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.app-nav,.nav-item,.styles-flagship .theme-card,.styles-classic button,.sub-code){border-radius:0}
+:is([data-theme=ascii],[data-theme=ink]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.app-nav,.nav-item,.styles-flagship .theme-card,.styles-classic button,.sub-code,.services li.svc-row,.services .svc-move-btn){border-radius:0}
 :is([data-theme=terminal],[data-theme=pixel]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-seg,.app-nav,.sub-code){border-radius:5px}
 [data-theme=terminal] .panel-surface,[data-theme=terminal] .sub-block,[data-theme=terminal] .bento-stat{background:#112028}
 [data-theme=terminal] .top-actions>button{border:0;box-shadow:none;border-radius:0;background:none}
@@ -1735,6 +1760,16 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  .bento-stat{padding:12px 13px}
  .bento-stat-val{font-size:19px}
  .sub-rows{margin:0}
+ .services{margin:0}
+ .services li.svc-row{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"rank info" "controls controls";column-gap:10px;row-gap:8px;padding:12px 2px}
+ .services .svc-rank{grid-area:rank;min-width:auto}
+ .services .svc-drag-handle{display:none}
+ .services li>.svc-info{grid-area:info;margin-right:0}
+ .services .svc-controls{grid-area:controls;display:flex;align-items:center;justify-content:space-between;width:100%;padding-top:9px;border-top:1px solid var(--hairline)}
+ .services .svc-order-btns{gap:6px}
+ #manage .services .svc-move-btn{min-width:44px;min-height:44px;border:1px solid var(--hairline-strong)}
+ .services .svc-row-ops{gap:6px}
+ #manage .services .svc-row-ops button{min-height:44px;padding:0 12px}
  .sub-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"head toggle" "meta meta" "actions actions";column-gap:10px;row-gap:7px;padding:13px 2px}
  .sub-rank{display:none}
  .sub-row-toggle{align-self:start}
@@ -1786,4 +1821,5 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 }
 @media(pointer:coarse){
  .sub-btn-primary,.sub-btn-ghost,.sub-icon-btn,.sub-edit-btn,.sub-copy-btn,.sub-seg button,.sub-profile-chip{min-height:44px}
+ #manage .services .svc-move-btn{min-width:44px;min-height:44px;border:1px solid var(--hairline)}
 }

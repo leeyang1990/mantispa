@@ -251,6 +251,35 @@ class PwaHttpTests(unittest.TestCase):
             res, _ = self._req(port, 'GET', '/manifest.webmanifest', headers={'Host': 'evil.example.com', 'X-Forwarded-Proto': 'https'})
             self.assertEqual(res.status, 403)
 
+            # Authenticated reorder behind nas_server HTTPS proxy works end-to-end
+            sid_a = httpd.monitor.change({'action': 'add', 'kind': 'vps', 'push': True, 'name': 'Node A', 'revision': 0})
+            sid_b = httpd.monitor.change({'action': 'add', 'kind': 'vps', 'push': True, 'name': 'Node B', 'revision': 1})
+            res, _ = self._req(
+                port, 'POST', '/gate/login',
+                headers={**proxy_headers, 'Origin': 'https://monitor.example.com', 'Content-Type': 'text/plain'},
+                body=self.password,
+            )
+            self.assertEqual(res.status, 200)
+            cookie = res.getheader('Set-Cookie')
+            self.assertIn('Secure', cookie)
+            auth_hdr = {
+                **proxy_headers,
+                'Origin': 'https://monitor.example.com',
+                'Cookie': cookie.split(';')[0],
+                'Content-Type': 'application/json',
+            }
+            desired = [sid_b, sid_a]
+            res, raw = self._req(
+                port, 'POST', '/gate/services',
+                headers=auth_hdr,
+                body=json.dumps({'action': 'reorder', 'order': desired, 'revision': 2}).encode(),
+            )
+            self.assertEqual(res.status, 200)
+            self.assertEqual([c['id'] for c in json.loads(raw)['cards']], desired)
+            res, raw = self._req(port, 'GET', '/gate/status', headers={**proxy_headers, 'Cookie': cookie.split(';')[0]})
+            self.assertEqual(res.status, 200)
+            self.assertEqual([c['id'] for c in json.loads(raw)['cards']], desired)
+
 
 if __name__ == '__main__':
     unittest.main()

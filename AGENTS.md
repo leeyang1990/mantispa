@@ -1,0 +1,397 @@
+# AGENTS.md — Mantispa AI Agent 部署、配置与运维手册
+
+> 本文档面向 AI Coding / Ops Agent（Claude Code、Codex、Antigravity、Cursor 等），提供确定性、可直接执行的部署步骤、完整 HTTP API 契约、安全红线与验收回退路径。  
+> **人类网页 UI 刻意保持极简安全，不暴露底层容器、反向代理或 SSH 文件结构；所有自动化编排请严格遵循本手册。**
+
+---
+
+## 1. 核心架构与安全红线（MANDATORY）
+
+1. **零外部数据库与原子持久化**
+   - 单进程 Python 3.11+ 标准库运行，无第三方运行依赖。
+   - 监控状态与服务顺序存放在 `state/status.json`，代理节点与多端订阅密钥隔离存放在 `state/subs_vault.json`。
+   - 两者均通过临时文件 `0600` + `fsync` + 原子 `replace` 写入；**切勿手工热改正在运行容器的 `state/*.json`**，应始终通过 HTTP API 操作。
+2. **目录权限与最小权限容器**
+   - `private/`（`MONITOR_CONFIG`，容器内默认 `/private`）：挂载为 **只读 `:ro`**，目录权限 `0700`，内部文件严格 `0600`。全新部署仅需 `private/password`（16–128 字节随机字符串）。
+   - `state/`（`MONITOR_STATE`，容器内默认 `/state`）：挂载为 **可写 `:rw`**，目录权限 `0700`，属主与容器运行 UID/GID 一致（默认 `99:100`）。
+   - 容器强制非 root（`user: "99:100"`）、`read_only: true`、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、`pids_limit: 96`、`mem_limit: 256m`。
+3. **严禁密钥与凭证回显（Zero-Leak）**
+   - **绝对禁止**在终端日志、聊天回复、Git 提交或临时文件中打印或持久化明文登录密码、会话 Cookie、`probe` 一次性安装令牌、`/sub/<token>` 完整订阅链接、节点 UUID/密码或 SSH 私钥。
+   - 自动化脚本需使用 `curl -K` / 临时变量 / `mktemp`（权限 `0600`）并在结束后清理 Cookie Jar。
+4. **严禁记录 `/sub/*` 与登录请求日志**
+   - 反向代理（Caddy / Nginx / Cloudflare 日志规则）**必须关闭或丢弃 `/sub/*` 路径与查询参数日志**，且禁止记录 `/gate/login` 请求体。
+   - `/health` 仅允许容器内 `127.0.0.1` 访问，**不得**通过反向代理暴露到公网。
+
+---
+
+## 2. 三种标准部署模式
+
+> 官方多架构镜像（`linux/amd64` + `linux/arm64`）：`leeyang1990/mantispa:latest`（生产建议锁定版本标签如 `leeyang1990/mantispa:v1.3.0`）。  
+> 下文所有公网域名与 IP 均为 RFC 占位符（`mantispa.example.com`、`198.51.100.x`、`203.0.113.x`、`192.0.2.x`），执行时请替换为用户实际值。
+
+### 前置准备（所有模式通用）
+
+```sh
+mkdir -p /srv/mantispa && cd /srv/mantispa
+umask 077
+mkdir -p private state
+# 仅在 password 不存在时生成；不要将密码写入日志或提交到仓库
+python3 -c 'from pathlib import Path; import secrets; p=Path("private/password"); p.open("x").write(secrets.token_urlsafe(24)+"\n")'
+chown -R 99:100 private state
+chmod 700 private state
+chmod 600 private/password
+```
+
+### 模式 A：本地 / 局域网直连预览（`server.py`）
+
+适用场景：本机调试、无公网反向代理、仅本机回环访问。
+
+```yaml
+services:
+  mantispa:
+    image: leeyang1990/mantispa:v1.3.0
+    container_name: mantispa
+    user: "99:100"
+    restart: unless-stopped
+    environment:
+      MONITOR_CONFIG: "/private"
+      MONITOR_STATE: "/state"
+      MONITOR_INGEST_URL: "http://127.0.0.1:8080"
+      MONITOR_TRUST_PROXY: "0"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./private:/private:ro
+      - ./state:/state:rw
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 256m
+    stop_grace_period: 35s
+```
+
+### 模式 B：公网 HTTPS 反向代理模式（`nas_server.py` + Caddy / Nginx）
+
+适用场景：NAS / Unraid / 云主机，通过反向代理终止 TLS 并支持远端 VPS 探针上报与多端订阅拉取。
+
+- 启动命令必须覆写为：`command: ["python", "-B", "nas_server.py"]`
+- **不要映射宿主机端口**（移除 `ports:`），仅与反向代理处于同一 Docker 用户自定义网络，由反代直连 `http://mantispa:8080`
+- 环境变量：
+  - `MONITOR_INGEST_URL=https://mantispa.example.com`（必须 `https://`，无末尾 `/`）
+  - `MONITOR_PROXY=CaddyV2`（唯一允许连接后端的反向代理容器名或内网 IP；`nas_server.py` 启动与每次请求均按 `socket.gethostbyname(MONITOR_PROXY)` 校验来源 IP）
+  - `MONITOR_TRUST_PROXY=1`（信任反代覆写的 `X-Real-IP` 用于登录与订阅限流）
+- 会话 Cookie 自动升级为 `__Secure-vps_monitor; Path=/gate/; HttpOnly; SameSite=Strict; Secure`。
+
+#### 反向代理 21 条路径白名单（含 6 个 PWA 免登录静态路径）
+
+反向代理仅允许转发以下 **21 条路径**，其余一律返回 `404`（特别是禁止暴露 `/health`）：
+
+| 分组 | 数量 | 精确路径 / 前缀 |
+| --- | --- | --- |
+| 应用壳静态资源 | 3 | `/`, `/site.css`, `/app.js` |
+| PWA 安装资源（免登录） | 6 | `/manifest.webmanifest`, `/sw.js`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/apple-touch-icon.png` |
+| 管理接口（需会话 Cookie + `Origin`） | 8 | `/gate/login`, `/gate/logout`, `/gate/status`, `/gate/sources`, `/gate/services`, `/gate/install`, `/gate/subs`, `/gate/subs/*` |
+| 只读探针上报（Bearer Token） | 3 | `/probe/agent.py`, `/probe/enroll`, `/probe/report` |
+| 客户端订阅导出（高熵 Token） | 1 | `/sub/*` |
+
+**Caddy 示例：**
+
+```caddyfile
+mantispa.example.com {
+    # 禁止记录 /sub/<token> 与登录请求
+    log {
+        output discard
+    }
+
+    @allowed path / /site.css /app.js \
+        /manifest.webmanifest /sw.js \
+        /icon-192.png /icon-512.png /icon-maskable-512.png /apple-touch-icon.png \
+        /gate/login /gate/logout /gate/status /gate/sources \
+        /gate/services /gate/install /gate/subs /gate/subs/* \
+        /probe/agent.py /probe/enroll /probe/report \
+        /sub/*
+
+    handle @allowed {
+        reverse_proxy mantispa:8080 {
+            header_up Host {http.request.host}
+            header_up X-Forwarded-Proto https
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
+    respond 404
+}
+```
+
+**Nginx 关键配置片段：**
+
+```nginx
+location = /health { return 404; }
+
+location ^~ /sub/ {
+    access_log off;
+    proxy_pass http://mantispa:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+
+# 其余白名单路径（/, /site.css, /app.js, 6 个 PWA 路径, /gate/*, /probe/*）同理转发上述三个请求头；
+# location / { return 404; } 兜底拒绝未列入白名单的路径。
+```
+
+### 模式 C：Cloudflare Tunnel 零公网端口模式（`nas_server.py` + `cloudflared`）
+
+适用场景：家庭宽带 / 无公网 IP / Unraid，零公网端口暴露。
+
+1. 将 `mantispa` 与 `cloudflared` 放入同一 Docker 网络（如 `proxy-net`），`mantispa` 不暴露任何宿主机端口。
+2. `mantispa` 环境变量与启动命令：
+   - `command: ["python", "-B", "nas_server.py"]`
+   - `MONITOR_PROXY=cloudflared`（填写实际 `cloudflared` 容器名）
+   - `MONITOR_INGEST_URL=https://mantispa.example.com`
+   - `MONITOR_TRUST_PROXY=1`
+3. Cloudflare Zero Trust → Tunnel → Public Hostname 配置：
+   - Hostname：`mantispa.example.com`
+   - Service：`http://mantispa:8080`
+   - Origin Request：保留原始 `Host`（不要改写 `httpHostHeader` 为 `mantispa:8080`），Cloudflare 边缘会自动注入 `X-Forwarded-Proto: https`。
+4. **Cloudflare 自动化调用注意事项**：
+   - `nas_server.py` 严格校验 `Host == mantispa.example.com`、`X-Forwarded-Proto == https`、POST 请求 `Origin == https://mantispa.example.com`。
+   - Agent 通过公网域名调用接口或排查时，**务必携带标准 `User-Agent`**（如 `Mozilla/5.0 ...` 或 `curl/8.x`），避免空 UA 或部分 Python 默认 UA 触发 Cloudflare WAF / Bot Fight 拦截（`403` / `1010`）。
+   - 建议在 Cloudflare WAF 中确认 `/probe/*` 与 `/sub/*` 未被托管质询（Managed Challenge）拦截，否则探针上报与订阅客户端无法通过 JS 质询。
+
+---
+
+## 3. 完整 HTTP API 速查（Agent 自动化编排）
+
+### 3.1 公共请求约定
+
+- **基础地址**：`BASE=https://mantispa.example.com`（本地模式为 `http://127.0.0.1:8080`）。
+- **必填请求头**：
+  - 所有 `POST` 请求必须带 `Origin: $BASE`（否则 `403`）。
+  - 所有请求 `Host` 必须与 `$BASE` 一致。
+  - 经 Cloudflare 访问时建议显式带 `-A "Mozilla/5.0 (compatible; MantispaOps/1.3)"`。
+- **会话 Cookie**：
+  - `server.py`：`vm_gate_8080`（`Path=/gate/; HttpOnly; SameSite=Strict`）
+  - `nas_server.py`：`__Secure-vps_monitor`（同上并附加 `Secure`）
+  - 使用独立临时 Cookie 文件：`JAR=$(mktemp) && chmod 600 "$JAR"`，任务结束后 `rm -f "$JAR"`。
+
+### 3.2 登录、登出与只读状态
+
+| 端点 | 方法 | Content-Type / 请求体 | 响应与说明 |
+| --- | --- | --- | --- |
+| `/gate/login` | `POST` | `text/plain`，Body 为密码（无额外引号，可带/不带换行） | `200` 写入会话 Cookie；`401` 密码错误；`429` 连续失败限流（60s） |
+| `/gate/logout` | `POST` | 空 Body | `200` 吊销当前会话并清空 Cookie |
+| `/gate/status` | `GET` | — | 返回 `{now, source, cards, tcp, hosts, quotas, history, revision, storage_error, tcp_stale, localOnly}`；`cards` 严格按持久化排序返回 |
+| `/gate/sources` | `GET` | — | 返回 `private/services/*.json` 中尚未加入监控的候选来源 `{sources, invalid, revision}` |
+| `/gate/subs` | `GET` | — | 返回完整订阅控制台概览（脱敏，不含明文 Token/密码/UUID） |
+
+**登录示例（不回显密码）：**
+
+```sh
+curl -fsS -c "$JAR" -X POST "$BASE/gate/login" \
+  -H "Origin: $BASE" \
+  -H "Content-Type: text/plain" \
+  --data-binary "$(tr -d '\r\n' < /srv/mantispa/private/password)" >/dev/null
+```
+
+### 3.3 监控服务管理与排序（`POST /gate/services`）
+
+- `Content-Type: application/json`，Body 上限 `8192` 字节。
+- **乐观锁**：每次请求必须携带当前 `/gate/status` 返回的整数 `revision`；若服务端已更新则返回 `409 Conflict`（需重新 `GET /gate/status` 获取最新 `revision`）。
+- 成功返回 `200`，响应体为最新 `/gate/status` 视图附加 `changed` 字段（增/改/删为服务 `id`，排序为 `"order"`）。
+
+#### 1) 添加一键只读探针 VPS（推荐，全厂商通用）
+
+```json
+{
+  "action": "add",
+  "revision": 0,
+  "kind": "vps",
+  "push": true,
+  "name": "Tokyo-Edge",
+  "limit": 1000,
+  "day": 1,
+  "unlimited": false,
+  "zone": "Asia/Shanghai",
+  "direction": "both",
+  "port": 443,
+  "expires": "2027-01-01"
+}
+```
+- `direction`：`both`（双向）/ `tx`（仅出站）/ `rx`（仅入站）；`unlimited: true` 时自动忽略 `limit`。
+- `port`：`0` 关闭 TCP 延迟测量，`1-65535` 每分钟向探针上报的公网 IPv4 测 TCP 建连耗时。
+
+#### 2) 添加纯 TCP 延迟监测 VPS
+
+```json
+{
+  "action": "add",
+  "revision": 1,
+  "kind": "vps",
+  "name": "SG-Relay",
+  "connection": { "tcp": "198.51.100.10:443" },
+  "expires": "2027-01-01"
+}
+```
+- 目标 IP 必须为公网 IPv4（拒绝回环/私网/链路本地/保留段）。
+
+#### 3) 添加 `private/services/*.json` 中发现的服务
+
+先 `GET /gate/sources` 获取候选 `id`（形如 `p<16位hex>`），再提交：
+
+```json
+{
+  "action": "add",
+  "revision": 2,
+  "id": "p0123456789abcdef",
+  "kind": "vps",
+  "name": "SSH-Host-01",
+  "limit": 500,
+  "day": 5
+}
+```
+
+#### 4) 添加 JMS 流量监测服务
+
+```json
+{
+  "action": "add",
+  "revision": 3,
+  "kind": "jms",
+  "name": "JMS-Main",
+  "day": 7,
+  "connection": {
+    "counter": "https://counter.example.invalid/members/getbwcounter.php?service=1000&id=EXAMPLE",
+    "s1": "198.51.100.21:8443",
+    "s2": "198.51.100.22:8443",
+    "s3": "198.51.100.23:8443",
+    "s4": "198.51.100.24:8443",
+    "s5": "198.51.100.25:8443",
+    "s801": "198.51.100.26:8443"
+  }
+}
+```
+
+#### 5) 编辑服务（`action: "edit"`）
+
+携带 `id`、`kind`、`name`、`revision` 及需要更新的字段；对 `connection` 中留空的字段将保留服务端原值。
+
+#### 6) 调整服务卡片排序（`action: "reorder"`，v1.3.0+）
+
+```json
+{
+  "action": "reorder",
+  "revision": 4,
+  "order": ["svc_id_first", "svc_id_second", "svc_id_third"]
+}
+```
+- `order` 为字符串数组，只允许包含当前实际存在的服务 ID，且**禁止重复**、**禁止未知 ID**、服务非空时禁止传空数组。
+- 支持前缀排序：未在 `order` 中列出的现有服务会自动按原相对顺序追加到末尾，绝不会丢失任何服务。
+- 立即原子持久化至 `state/status.json`，`/gate/status` 与总览页卡片顺序实时生效并在重启后严格保持（兼容只读 SSH、只读探针、纯 TCP 与 JMS 全部类型）。
+
+#### 7) 移除服务（`action: "remove"`）
+
+```json
+{
+  "action": "remove",
+  "revision": 5,
+  "id": "svc_id_to_remove",
+  "confirm": true
+}
+```
+
+### 3.4 获取一键只读探针安装命令（`POST /gate/install`）
+
+适用于 Agent 添加 `push: true` 的 VPS 后，通过 SSH 登录目标 Linux 主机全自动部署只读探针：
+
+```json
+{ "id": "a0123456789abcdef0123" }
+```
+- 响应：`{"command": "..."}`。该命令内含 **10 分钟有效的一次性注册令牌** 与 `/probe/agent.py` 的 **SHA-256 校验**，通过 `stdin` 传给 `agent.py install`（不出现在命令行参数与 URL 中）。
+- Agent 执行流程：`POST /gate/services` (`add`, `push: true`) → 取返回 `changed` 作为 `id` → `POST /gate/install` 获取 `command` → 通过 SSH 在目标 VPS 执行一次（不打印 `command` 原文）→ 等待 15–35 秒查 `GET /gate/status` 验证 `hosts[id].presence.status == "online"`。
+
+### 3.5 可选：只读 SSH 采集目录规范（`private/`）
+
+仅当用户明确要求面板主动 SSH 拉取（而非推荐的只读探针推送）时使用：
+
+```text
+private/                       # 0700，属主 99:100，容器内挂载 :ro
+├── password                   # 0600，面板访问密码（16-128 字节）
+├── known_hosts                # 0600，固定主机公钥（StrictHostKeyChecking=yes）
+├── <identity>_ed25519         # 0600，只读采集专用 SSH 私钥
+└── services/                  # 0700，可选扩展服务定义
+    └── edge01.json            # 0600，文件名仅允许 [a-zA-Z0-9_-]{1,40}.json
+```
+
+`private/services/edge01.json` 最小示例：
+
+```json
+{
+  "kind": "vps",
+  "name": "Edge-01",
+  "tcp": { "ip": "198.51.100.10", "port": 443 },
+  "ssh": { "identity": "edge01", "user": "monitor_read", "port": 22 },
+  "limit": 1000,
+  "day": 1,
+  "meta": { "region": "JP", "package": "1C1G" }
+}
+```
+
+文件就绪后，通过 `GET /gate/sources` 发现其 `id`，再调用 `POST /gate/services` (`action: "add"`) 加入监控。
+
+### 3.6 节点、上游订阅源与多端订阅管理（`/gate/subs/*` 与 `/sub/<token>`）
+
+> 所有 `/gate/subs/*` 接口均为 `POST` + `Content-Type: application/json`（上限 72,000 字节），需已登录 Cookie 与 `Origin`。
+
+| 端点 | 支持的 `action` 与核心字段 | 说明 |
+| --- | --- | --- |
+| `/gate/subs/nodes` | `import_uri` (`uri`, 可选 `name`/`vpsId`/`policy`)；`add` / `edit` (`protocol`: `vless`/`hysteria2`/`ss`, `name`, `server`, `port`, `sni`, `vpsId`, `policy`, 协议字段)；`toggle` (`id`)；`reorder` (`order`: `[id...]`)；`remove` (`id`, `confirm: true`) | 自建节点支持独立连接地址 `server` 与 TLS `sni`；`vpsId` 关联监控卡片 ID，`policy` 可选 `inherit`/`demote`/`keep`/`exclude` |
+| `/gate/subs/upstreams` | `add` / `edit` (`name`, `url` 须公网 `https://`, `intervalMinutes`, `enabled`)；`toggle` (`id`)；`sync` (可选 `id`)；`remove` (`id`, `confirm: true`) | 定时同步上游订阅，内置 SSRF 拦截与失败缓存防雪崩 |
+| `/gate/subs/profiles` | `add` / `edit` (`name`, `scope`: `all`/`selected`, `nodeIds`, `upstreamIds`, `autoIncludeNew`, `orderMode`: `global`/`custom`, `customOrder`, `policy`, `useGlobalTemplate`, `template`)；`toggle` (`id`)；`reorder_nodes` (`id`, `order`)；`remove` (`id`, `confirm: true`) | 多订阅隔离管理，每套订阅拥有独立 32 字节高熵 Token |
+| `/gate/subs/settings` | `policy` (`demote`/`keep`/`exclude`), `template`, 可选 `subId` | 更新全局或指定订阅的 VPS 异常联动策略与 Mihomo YAML 模板 |
+| `/gate/subs/validate-template` | `template` | 离线校验 Mihomo YAML 模板语法与占位符（`{{PROXIES}}`, `{{PROXY_NAMES}}`, `{{CUSTOM_NAMES}}`, `{{UPSTREAM_NAMES}}`） |
+| `/gate/subs/export-url` | `client` (`shadowrocket`/`clash`/`surge`/`singbox`), 可选 `subId` | 返回完整订阅导出 URL（**切勿写入日志**） |
+| `/gate/subs/rotate-token` | `confirm: true`, 可选 `subId` | 轮换订阅 Token，旧链接立即失效 |
+
+**客户端直出端点（免登录，高熵 Token 鉴权）：**
+- `GET /sub/<token>?client=shadowrocket`（Base64 URI）
+- `GET /sub/<token>?client=clash`（Mihomo / Clash YAML）
+- `GET /sub/<token>?client=surge`（Surge `.conf`）
+- `GET /sub/<token>?client=singbox`（Sing-box 1.11+ JSON）
+- 不传 `client` 时依据请求 `User-Agent` 自动识别客户端格式；响应头强制 `Cache-Control: no-store, no-cache, must-revalidate`。
+
+---
+
+## 4. 上线验收清单与回退路径
+
+### 4.1 端到端验收清单（Agent 交付前逐项核验）
+
+1. **容器安全与健康**：
+   - `docker inspect` 确认非 root（`99:100`）、`ReadonlyRootfs: true`、`private/` 为 `:ro`、`state/` 为 `:rw`、权限均为 `0700`。
+   - 容器内 `GET http://127.0.0.1:8080/health` 返回 `200`；公网 `GET $BASE/health` 返回 `404` 或 `403`。
+2. **认证与 PWA 路由**：
+   - 未登录 `GET $BASE/gate/status` 返回 `401`。
+   - 未登录访问 `/`、`/manifest.webmanifest`、`/sw.js`、`/icon-192.png`、`/icon-512.png`、`/icon-maskable-512.png`、`/apple-touch-icon.png` 均返回 `200`，且 `/sw.js` 含 `Service-Worker-Allowed: /`。
+3. **服务管理、排序与重启持久化**：
+   - 登录后 `GET $BASE/gate/status` 返回 `200`，记录 `revision` 与当前 `cards` 顺序。
+   - 调用 `POST $BASE/gate/services` 执行 `action: "reorder"` 调整顺序，确认返回 `200`、`revision + 1`、`cards` 按新顺序返回。
+   - 重启容器（`docker compose restart mantispa`）后再次 `GET $BASE/gate/status`，确认 `cards` 顺序严格保持且无数据丢失。
+4. **探针与订阅链路**：
+   - 若已接入探针，验证 60 秒内 `hosts[id].presence.status` 变为 `online`。
+   - 若已配置订阅，验证四端导出 `GET /sub/<token>?client=...` 返回 `200` 且非空，响应头含 `no-store`，且反代访问日志中 **0 条 `/sub/` 泄露记录**。
+5. **收尾清理**：
+   - 删除临时 Cookie Jar 与脚本临时文件，确认未在终端/回复中输出任何明文凭证。
+
+### 4.2 快速回退路径
+
+```sh
+# 1. 立即备份当前状态目录（保留 0700/0600 权限）
+cp -a /srv/mantispa/state "/srv/mantispa/state.bak.$(date +%Y%m%d%H%M%S)"
+
+# 2. 将 docker-compose.yml 中的镜像标签回退到上一个已知稳定版本（例如 v1.2.1）
+# image: leeyang1990/mantispa:v1.2.1
+
+# 3. 拉取并重建容器，验证 /health 与 /gate/status 恢复正常
+docker compose pull && docker compose up -d --force-recreate
+```

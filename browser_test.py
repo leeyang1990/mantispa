@@ -86,6 +86,17 @@ def exercise(browser, read_only):
                 }],
                 'template':'proxies:\n  {{PROXIES}}\n','vpsOptions':[],
             })
+        elif path == '/gate/services' and session and not read_only:
+            import json
+            payload = json.loads(route.request.post_data or '{}')
+            if payload.get('action') == 'reorder':
+                order = payload.get('order', [])
+                by_id = {c['id']: c for c in view['cards']}
+                view['cards'] = [by_id[i] for i in order if i in by_id] + [c for c in view['cards'] if c['id'] not in order]
+                view['revision'] += 1
+                route.fulfill(json=dict(view, changed='order'))
+            else:
+                route.fulfill(status=400, json={'error': 'unsupported'})
         elif path in ('/gate/login', '/gate/logout'):
             session = path == '/gate/login'
             route.fulfill(json={})
@@ -171,7 +182,18 @@ def exercise(browser, read_only):
             if not read_only:
                 press('#settings')
                 page.wait_for_selector('#manageAdd')
-                assert find('.services li').count()==4
+                assert find('.services li.svc-row').count()==4
+                assert find('[data-service-move="up"]').first.is_disabled()
+                assert find('[data-service-move="down"]').last.is_disabled()
+                if width <= 640:
+                    assert page.evaluate("""() => {
+                        const btns = [...document.querySelectorAll('#manage .svc-move-btn')];
+                        return btns.length === 8 && btns.every(b => {
+                            const r = b.getBoundingClientRect();
+                            return r.width >= 44 && r.height >= 44;
+                        });
+                    }""")
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 press('[data-edit=example]')
                 assert find('#serviceName').input_value()=='示例主机'
                 assert find('#mode').is_visible()
@@ -378,6 +400,38 @@ def management(browser):
                 restart()
                 assert find('.services li').count()==3
                 assert '主机 B' in find('.services').inner_text()
+                assert find('.services li .svc-info strong').all_inner_texts()==['主机 B','订阅','端口']
+                assert page.evaluate("""() => {
+                    const btns = [...document.querySelectorAll('#manage .svc-move-btn')];
+                    return btns.length === 6 && btns.every(b => {
+                        const r = b.getBoundingClientRect();
+                        return r.width >= 44 && r.height >= 44;
+                    }) && document.documentElement.scrollWidth <= innerWidth;
+                }""")
+                # Move 3rd item ('端口') up twice to 1st, then move '主机 B' down to 3rd -> ['端口', '订阅', '主机 B']
+                find('[data-service-move="up"]').nth(2).tap()
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === '主机 B,端口,订阅'")
+                find('[data-service-move="up"]').nth(1).tap()
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === '端口,主机 B,订阅'")
+                find('[data-service-move="down"]').nth(1).tap()
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === '端口,订阅,主机 B'")
+                # Switch to Overview and verify card order immediately reflects reorder
+                tap('#back')
+                assert find('article .state').all_inner_texts()==['仅 TCP','待同步','待接入']
+                # Reload and verify persisted order on Overview
+                page.reload()
+                page.wait_for_selector('article')
+                assert find('article .state').all_inner_texts()==['仅 TCP','待同步','待接入']
+                # Full Monitor restart and verify persisted order in Settings
+                restart()
+                assert find('.services li .svc-info strong').all_inner_texts()==['端口','订阅','主机 B']
+                # Move '主机 B' back to 1st and '端口' to 3rd so subsequent checks test original indices
+                find('[data-service-move="up"]').nth(2).tap()
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === '端口,主机 B,订阅'")
+                find('[data-service-move="up"]').nth(1).tap()
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === '主机 B,端口,订阅'")
+                find('[data-service-move="down"]').nth(1).tap()
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === '主机 B,订阅,端口'")
                 result=context.request.get(base+'/gate/status').text()
                 assert 'getbwcounter' not in result and '192.0.2' not in result
                 cards=json.loads(result)['cards']
@@ -421,13 +475,97 @@ def management(browser):
 
 
 
+def desktop_reorder_e2e(browser):
+    """Exercise desktop drag-and-drop + arrow reordering, persistence and Overview sync."""
+    import secrets
+    import tempfile
+    import threading
+    from unittest.mock import patch
+    import access
+    import monitor
+    import server
+    import sources
+
+    with tempfile.TemporaryDirectory() as path:
+        root=Path(path)
+        private=root/'private'
+        private.mkdir(mode=0o700)
+        password=secrets.token_urlsafe(24)
+        (private/'password').write_text(password)
+        (private/'password').chmod(0o600)
+        with patch.object(sources,'CONFIG',private), patch.object(access,'CONFIG',private), \
+                patch.object(monitor,'STATE',root/'state'), \
+                server.Server(('127.0.0.1',0),server.Handler) as httpd:
+            context=browser.new_context(viewport={'width':1280,'height':720},service_workers='block')
+            page=context.new_page()
+            page.set_default_timeout(5000)
+            console_errors=[]
+            page_errors=[]
+            page.on('console',lambda msg: console_errors.append(msg.text) if msg.type=='error' and 'status of 401' not in msg.text else None)
+            page.on('pageerror',lambda err: page_errors.append(str(err)))
+            httpd.monitor=monitor.Monitor('test')
+            httpd.gate=access.Access()
+            threading.Thread(target=httpd.serve_forever,args=(0.05,),daemon=True).start()
+            base='http://127.0.0.1:'+str(httpd.server_port)
+            find=page.locator
+            try:
+                for name in ('搬瓦工','华纳云','DMIT'):
+                    httpd.monitor.change(dict(action='add',kind='vps',push=True,name=name,
+                                              revision=httpd.monitor.view()['revision']))
+                page.goto(base+'/#settings')
+                page.wait_for_selector('#password')
+                page.fill('#password',password)
+                page.press('#password','Enter')
+                page.wait_for_selector('.services li.svc-row')
+                assert find('.services .svc-info strong').all_inner_texts()==['搬瓦工','华纳云','DMIT']
+
+                # Drag 'DMIT' (3rd) above '搬瓦工' (1st)
+                src=find('.services li.svc-row').nth(2)
+                dst=find('.services li.svc-row').nth(0)
+                src.drag_to(dst,target_position={'x':40,'y':4})
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === 'DMIT,搬瓦工,华纳云'")
+
+                # Click up arrow on '华纳云' (3rd -> 2nd) => ['DMIT', '华纳云', '搬瓦工']
+                find('[data-service-move="up"]').nth(2).click()
+                page.wait_for_function("() => [...document.querySelectorAll('.services .svc-info strong')].map(e=>e.textContent).join(',') === 'DMIT,华纳云,搬瓦工'")
+
+                # Verify Overview reflects new card order immediately
+                page.click('#back')
+                page.wait_for_selector('article')
+                assert find('article .name').all_inner_texts()==['DMIT','华纳云','搬瓦工']
+
+                # Reload & full Monitor restart persistence
+                page.reload()
+                page.wait_for_selector('article')
+                assert find('article .name').all_inner_texts()==['DMIT','华纳云','搬瓦工']
+
+                page.goto('about:blank')
+                httpd.monitor.close()
+                httpd.monitor=monitor.Monitor('test')
+                httpd.gate=access.Access()
+                page.goto(base+'/')
+                page.wait_for_selector('#password')
+                page.fill('#password',password)
+                page.press('#password','Enter')
+                page.wait_for_selector('article')
+                assert find('article .name').all_inner_texts()==['DMIT','华纳云','搬瓦工']
+                assert not console_errors, console_errors
+                assert not page_errors, page_errors
+            finally:
+                context.close()
+                httpd.shutdown()
+                httpd.monitor.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         channel = os.environ.get('BROWSER_CHANNEL')
         browser = pw.webkit.launch() if channel == 'webkit' else pw.chromium.launch(channel=channel)
         try:
             management(browser)
-            print('empty installation, VPS, TCP and JMS configuration OK',flush=True)
+            print('empty installation, VPS, TCP, JMS & mobile reorder OK',flush=True)
+            desktop_reorder_e2e(browser)
+            print('desktop drag-and-drop & arrow reorder persistence OK',flush=True)
             for read_only in (False, True):
                 exercise(browser, read_only)
                 print('read-only touch' if read_only else 'desktop', 'OK')

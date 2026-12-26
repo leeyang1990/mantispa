@@ -153,7 +153,7 @@ class Monitor:
                 body=dict(body,id=ident)
                 found[ident]=enrollment.agent_profile(body)
             rows=catalog.validate_change(action,body,self.data['services'],found)
-            key=body['id']
+            key='order' if action=='reorder' else body['id']
             new=copy.deepcopy(self.data)
             new.update(services=rows,revision=body['revision']+1)
             if action=='remove':

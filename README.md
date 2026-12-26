@@ -32,6 +32,7 @@
   <a href="#核心特性">核心特性</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#3-步快速部署docker-compose">3 步快速部署</a> ·
+  <a href="#ai-agent-自动部署与配置">AI Agent 自动部署</a> ·
   <a href="#架构与安全设计">架构与安全</a> ·
   <a href="#本地开发与测试">本地开发与测试</a>
 </p>
@@ -71,7 +72,7 @@ Mantispa 面向所有标准 Linux VPS 与多协议节点设计，无论你的机
 
 | 维度 | 特性说明 |
 | --- | --- |
-| **极简轻量 · 零外部数据库** | Python 3.11+ 单进程运行，**零第三方 Python 运行依赖**、零前端构建工具链、零外部 CDN/字体；纯本地 JSON 原子持久化（`fsync + replace`），容器常驻内存仅约 **35 MiB RSS**，适配 NAS / Unraid / 低配小鸡长期常驻。 |
+| **极简轻量 · 零外部数据库** | Python 3.11+ 单进程运行，**零第三方 Python 运行依赖**、零前端构建工具链、零外部 CDN/字体；纯本地 JSON 原子持久化（`fsync + replace`），支持在设置页拖拽或按键自由调整所有监控服务卡片排序并即时同步总览页，容器常驻内存仅约 **35 MiB RSS**，适配 NAS / Unraid / 低配小鸡长期常驻。 |
 | **监控健康度实时联动订阅** | 自建代理节点可一键关联受监控 VPS；当关联主机**离线**或**月流量耗尽**时，自动按订阅或节点策略执行 **沉底备用 / 保持原序 / 排除导出**，并内置**防空订阅兜底保护**，避免极端故障下返回空配置。 |
 | **四端原生导出 + UA 自动识别** | 支持多套独立订阅配置（各自独立高熵 Token、节点范围、排序与模板），经内存预编译快照亚毫秒直出（本地实测 p95 `< 0.5 ms`）：<br>• **Shadowrocket / V2Ray**（Base64 URI 列表）<br>• **Clash / Mihomo / OpenClash**（YAML + 可视化代码抽屉实时语法校验）<br>• **Surge**（`.conf`，自动过滤不兼容协议并防 INI 注入）<br>• **Sing-box 1.11+**（现代 JSON，含 IPv6 与私网直连规则）<br>严格分离连接地址 `server` 与 TLS `sni`，并支持依据 `User-Agent` 自动匹配导出格式。 |
 | **10 套整页级内置主题** | 不仅是换色，而是完整重塑布局、排版与交互语言：<br>• **旗舰主题（3 套）**：**液态玻璃（`glass`，默认）**、**暗夜曜石（`obsidian`，左侧导览栏）**、**瑞士精密（`swiss`，建筑网格线条）**<br>• **经典主题（7 套）**：卡片、真实终端、ASCII、活动监视器、机房监控墙、电子墨水、复古掌机 |
@@ -101,6 +102,13 @@ Mantispa 面向所有标准 Linux VPS 与多协议节点设计，无论你的机
 <div align="center">
   <img src="docs/assets/preview-mobile.png" alt="Mantispa 移动端响应式与底部悬浮导航" width="320" />
 </div>
+
+---
+
+## AI Agent 自动部署与配置
+
+> **习惯用 Claude Code、Codex、Antigravity、Cursor 等 AI Agent 运维？**  
+> 直接将本仓库地址或目录交给你的 AI Agent，并提示它阅读仓库根目录的 **[`AGENTS.md`](AGENTS.md)** 即可全自动完成容器部署（本地 / Caddy / Nginx / Cloudflare Tunnel）、权限加固、API 接入 VPS 探针、调整卡片排序、多端订阅编排与上线验收——网页 UI 依然保持极简安全，无需手写底层配置。
 
 ---
 

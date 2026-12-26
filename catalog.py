@@ -164,6 +164,28 @@ def endpoints(key,profile):
 
 
 def validate_change(action, incoming, records, available):
+    if action=='reorder':
+        if set(incoming)-{'action','order','revision'}:
+            raise Invalid('存在未知字段')
+        order=incoming.get('order')
+        if not isinstance(order,list) or not all(isinstance(x,str) for x in order):
+            raise Invalid('排序列表无效')
+        if records and not order:
+            raise Invalid('排序列表不能为空')
+        by_id={r['id']:r for r in records}
+        seen=set()
+        ordered=[]
+        for sid in order:
+            if sid in seen:
+                raise Invalid('排序列表包含重复服务')
+            if sid not in by_id:
+                raise Invalid('排序列表包含无效服务')
+            seen.add(sid)
+            ordered.append(by_id[sid])
+        for row in records:
+            if row['id'] not in seen:
+                ordered.append(row)
+        return ordered
     sid=incoming.get('id')
     if not isinstance(sid,str):
         raise Invalid('请选择一个采集来源')

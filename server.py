@@ -243,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(401)
             size=self.headers.get('Content-Length','')
             if (self.headers.get_content_type()!='application/json' or not size.isdigit()
-                    or len(size)>4 or not 1<=int(size)<=2048 or self.headers.get('Transfer-Encoding')):
+                    or len(size)>4 or not 1<=int(size)<=8192 or self.headers.get('Transfer-Encoding')):
                 return self.reply(400,{'error':'请求无效'})
             try:
                 body=json.loads(self.rfile.read(int(size)))
