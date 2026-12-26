@@ -17,7 +17,11 @@ class SiteHandler(server.Handler):
             value += '; Secure'
         super().send_header(name, value)
 
+    def trust_proxy(self):
+        return bool(getattr(self, '_proxy_verified', False)) or super().trust_proxy()
+
     def parse_request(self):
+        self._proxy_verified = False
         if not super().parse_request():
             return False
         # Docker resolves the proxy by container name even after recreation.
@@ -26,6 +30,11 @@ class SiteHandler(server.Handler):
             if self.command == 'GET' and self.path == '/health':
                 self.reply(200)
                 return False
+            try:
+                if self.client_address[0] == socket.gethostbyname(PROXY):
+                    self._proxy_verified = True
+            except OSError:
+                pass
         else:
             try:
                 if self.client_address[0] != socket.gethostbyname(PROXY):
@@ -33,6 +42,7 @@ class SiteHandler(server.Handler):
             except (OSError, ValueError):
                 self.reply(403)
                 return False
+            self._proxy_verified = True
         if (self.headers.get_all('Host') != [HOST]
                 or self.headers.get_all('X-Forwarded-Proto') != ['https']
                 or len(self.headers.get_all('Origin', [])) > 1

@@ -1406,6 +1406,46 @@ html:not([data-theme]) main{padding:0;max-width:none;min-height:100dvh;display:g
 .sub-token-actions{display:inline-flex;align-items:center;gap:6px}
 .sub-compat-note{font-size:12px;color:var(--muted);padding-top:8px;border-top:1px solid var(--hairline);line-height:1.5}
 
+/* Downstream Device Telemetry Strip & Drawer */
+.sub-client-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:11px;background:var(--surface-recessed);border:1px solid var(--hairline)}
+.sub-client-strip.is-warn{border-color:color-mix(in srgb,var(--dot-warn) 42%,transparent);background:color-mix(in srgb,var(--dot-warn) 6%,var(--card))}
+.sub-client-metrics{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:0}
+.sub-client-stat strong{color:var(--ink);font-weight:620}
+.sub-client-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:560;color:var(--ink);background:var(--card);border:1px solid var(--hairline-strong);white-space:nowrap}
+.sub-client-badge.warn{color:var(--dot-warn);border-color:color-mix(in srgb,var(--dot-warn) 35%,transparent)}
+.sub-client-badge.bad{color:var(--dot-bad);border-color:color-mix(in srgb,var(--dot-bad) 35%,transparent)}
+.sub-clients-trigger{flex:none;color:var(--ink);background:var(--card);border:1px solid var(--hairline-strong)}
+.sub-clients-trigger:hover{border-color:color-mix(in srgb,var(--ink) 28%,transparent)}
+.sub-limit-box{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline)}
+.sub-limit-box .sub-sec-title{margin-bottom:0}
+.sub-limit-box input{background:var(--card)!important}
+.sub-confirm-check{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px;color:var(--ink);cursor:pointer}
+.sub-confirm-check input{width:17px;height:17px;accent-color:var(--cta-bg);flex:none}
+
+.clients-drawer-title-wrap{min-width:0}
+#clientsDrawerTitle{font-size:16px;font-weight:650;letter-spacing:-.015em;color:var(--ink);overflow-wrap:anywhere}
+.clients-drawer-body{overflow-y:auto;overscroll-behavior:contain;gap:14px}
+.clients-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;flex:none}
+.clients-kpi{padding:10px 12px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);display:flex;flex-direction:column;gap:3px;min-width:0}
+.clients-kpi span{font-size:11px;color:var(--muted)}
+.clients-kpi strong{font-size:17px;font-weight:660;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.2}
+.clients-kpi small{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.clients-kpi .warn-txt{color:var(--dot-warn)}
+.clients-kpi .bad-txt{color:var(--dot-bad)}
+.clients-list{display:flex;flex-direction:column;border-top:1px solid var(--hairline)}
+.sub-client-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 2px;border-bottom:1px solid var(--hairline)}
+.sub-client-row:last-child{border-bottom:0}
+.sub-client-row.is-blocked{background:color-mix(in srgb,var(--dot-bad) 4%,transparent);padding-inline:8px;border-radius:8px;margin-block:2px}
+.sub-client-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.sub-client-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
+.sub-client-label{font-size:13.5px;font-weight:620;color:var(--ink)}
+.sub-client-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.sub-client-meta .warn-txt{color:var(--dot-warn);font-weight:560}
+.sub-client-ua{font-family:Menlo,Consolas,"Liberation Mono",monospace;font-size:11px;color:var(--muted);opacity:.82;overflow-wrap:anywhere;line-height:1.4}
+.sub-client-ops{flex:none}
+.sub-client-act-btn{min-height:32px;padding:0 12px;font-size:12px}
+.sub-client-act-btn.danger:hover{color:var(--dot-bad);border-color:color-mix(in srgb,var(--dot-bad) 40%,transparent);background:color-mix(in srgb,var(--dot-bad) 8%,transparent)}
+
 .sub-preview-list{display:flex;flex-direction:column;border-top:1px solid var(--hairline)}
 .sub-preview-row{display:grid;grid-template-columns:26px minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:9px 2px;font-size:12.5px;border-bottom:1px solid var(--hairline)}
 .sub-preview-row:last-child{border-bottom:0;padding-bottom:0}
@@ -1674,15 +1714,15 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 [data-theme=swiss] .sampletime{border-top:1px solid var(--edge);padding-top:10px;margin-top:auto}
 [data-theme=swiss] .nodes{flex:1;gap:10px;border-top:1px solid var(--edge);padding:12px 0}
 [data-theme=swiss] .node{background:var(--soft)}
-[data-theme=swiss] :is(.panel-surface,.sub-block,#looks .group,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.styles-flagship .theme-card,.styles-classic button,.sub-code,dialog,.services li.svc-row,.services .svc-move-btn){border-radius:0}
+[data-theme=swiss] :is(.panel-surface,.sub-block,#looks .group,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.styles-flagship .theme-card,.styles-classic button,.sub-code,dialog,.services li.svc-row,.services .svc-move-btn,.sub-client-strip,.sub-client-badge,.sub-limit-box,.clients-kpi,.sub-client-row.is-blocked){border-radius:0}
 [data-theme=swiss] .services li.svc-row.drag-over-top{box-shadow:inset 0 2px 0 var(--orange)}
 [data-theme=swiss] .services li.svc-row.drag-over-bottom{box-shadow:inset 0 -2px 0 var(--orange)}
 [data-theme=swiss] .view-head h1{font-family:Menlo,Consolas,monospace;font-size:20px;letter-spacing:.04em;text-transform:uppercase}
 [data-theme=swiss] .theme-tier-label{font-family:Menlo,Consolas,monospace}
 
 /* Classic 7 Themes Shell Harmony */
-:is([data-theme=ascii],[data-theme=ink]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.app-nav,.nav-item,.styles-flagship .theme-card,.styles-classic button,.sub-code,.services li.svc-row,.services .svc-move-btn){border-radius:0}
-:is([data-theme=terminal],[data-theme=pixel]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-seg,.app-nav,.sub-code){border-radius:5px}
+:is([data-theme=ascii],[data-theme=ink]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.app-nav,.nav-item,.styles-flagship .theme-card,.styles-classic button,.sub-code,.services li.svc-row,.services .svc-move-btn,.sub-client-strip,.sub-client-badge,.sub-limit-box,.clients-kpi,.sub-client-row.is-blocked){border-radius:0}
+:is([data-theme=terminal],[data-theme=pixel]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-seg,.app-nav,.sub-code,.sub-client-strip,.sub-limit-box,.clients-kpi){border-radius:5px}
 [data-theme=terminal] .panel-surface,[data-theme=terminal] .sub-block,[data-theme=terminal] .bento-stat{background:#112028}
 [data-theme=terminal] .top-actions>button{border:0;box-shadow:none;border-radius:0;background:none}
 [data-theme=terminal] .top-actions>button:hover{color:var(--blue);background:var(--focus)}
@@ -1790,6 +1830,16 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  .sub-preview-act{grid-column:3;grid-row:1 / span 2;align-self:center}
  .sub-token-bar{flex-direction:column;align-items:flex-start;gap:6px}
  .sub-token-bar button{min-height:44px;padding-left:0}
+ .sub-client-strip{flex-direction:column;align-items:stretch;gap:9px}
+ .sub-clients-trigger{width:100%;justify-content:center;min-height:44px}
+ .clients-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .sub-client-row{flex-direction:column;align-items:stretch;gap:9px}
+ .sub-client-ops{width:100%}
+ .sub-client-act-btn{width:100%;min-height:44px}
+ #clientsDrawerClose{min-height:44px;padding:0 12px}
+ .clients-drawer-foot{flex-direction:row!important;align-items:center!important;justify-content:space-between!important}
+ .clients-drawer-foot .sub-tpl-right{display:flex!important}
+ .clients-drawer-foot button{min-height:44px}
  .policy-setting-row{flex-direction:column;align-items:stretch;gap:10px}
  .sub-seg{width:100%}
  .sub-seg button{min-height:40px}
@@ -1820,6 +1870,6 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  .sub-modal-actions button{min-height:44px}
 }
 @media(pointer:coarse){
- .sub-btn-primary,.sub-btn-ghost,.sub-icon-btn,.sub-edit-btn,.sub-copy-btn,.sub-seg button,.sub-profile-chip{min-height:44px}
+ .sub-btn-primary,.sub-btn-ghost,.sub-icon-btn,.sub-edit-btn,.sub-copy-btn,.sub-seg button,.sub-profile-chip,.sub-client-act-btn{min-height:44px}
  #manage .services .svc-move-btn{min-width:44px;min-height:44px;border:1px solid var(--hairline)}
 }

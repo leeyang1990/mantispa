@@ -9,8 +9,8 @@
 
 1. **零外部数据库与原子持久化**
    - 单进程 Python 3.11+ 标准库运行，无第三方运行依赖。
-   - 监控状态与服务顺序存放在 `state/status.json`，代理节点与多端订阅密钥隔离存放在 `state/subs_vault.json`。
-   - 两者均通过临时文件 `0600` + `fsync` + 原子 `replace` 写入；**切勿手工热改正在运行容器的 `state/*.json`**，应始终通过 HTTP API 操作。
+   - 监控状态与服务顺序存放在 `state/status.json`，代理节点与多端订阅密钥隔离存放在 `state/subs_vault.json`，下游订阅拉取遥测与拦截名单独立存放在 `state/sub_telemetry.json`（不频繁改写含密钥的 `subs_vault.json`）。
+   - 三者均通过临时文件 `0600` + `fsync` + 原子 `replace` 写入；**切勿手工热改正在运行容器的 `state/*.json`**，应始终通过 HTTP API 操作。
 2. **目录权限与最小权限容器**
    - `private/`（`MONITOR_CONFIG`，容器内默认 `/private`）：挂载为 **只读 `:ro`**，目录权限 `0700`，内部文件严格 `0600`。全新部署仅需 `private/password`（16–128 字节随机字符串）。
    - `state/`（`MONITOR_STATE`，容器内默认 `/state`）：挂载为 **可写 `:rw`**，目录权限 `0700`，属主与容器运行 UID/GID 一致（默认 `99:100`）。
@@ -26,7 +26,7 @@
 
 ## 2. 三种标准部署模式
 
-> 官方多架构镜像（`linux/amd64` + `linux/arm64`）：`leeyang1990/mantispa:latest`（生产建议锁定版本标签如 `leeyang1990/mantispa:v1.3.0`）。  
+> 官方多架构镜像（`linux/amd64` + `linux/arm64`）：`leeyang1990/mantispa:latest`（生产建议锁定版本标签如 `leeyang1990/mantispa:v1.4.0`）。  
 > 下文所有公网域名与 IP 均为 RFC 占位符（`mantispa.example.com`、`198.51.100.x`、`203.0.113.x`、`192.0.2.x`），执行时请替换为用户实际值。
 
 ### 前置准备（所有模式通用）
@@ -49,7 +49,7 @@ chmod 600 private/password
 ```yaml
 services:
   mantispa:
-    image: leeyang1990/mantispa:v1.3.0
+    image: leeyang1990/mantispa:v1.4.0
     container_name: mantispa
     user: "99:100"
     restart: unless-stopped
@@ -79,8 +79,8 @@ services:
 - **不要映射宿主机端口**（移除 `ports:`），仅与反向代理处于同一 Docker 用户自定义网络，由反代直连 `http://mantispa:8080`
 - 环境变量：
   - `MONITOR_INGEST_URL=https://mantispa.example.com`（必须 `https://`，无末尾 `/`）
-  - `MONITOR_PROXY=CaddyV2`（唯一允许连接后端的反向代理容器名或内网 IP；`nas_server.py` 启动与每次请求均按 `socket.gethostbyname(MONITOR_PROXY)` 校验来源 IP）
-  - `MONITOR_TRUST_PROXY=1`（信任反代覆写的 `X-Real-IP` 用于登录与订阅限流）
+  - `MONITOR_PROXY=CaddyV2`（唯一允许连接后端的反向代理容器名或内网 IP；`nas_server.py` 启动与每次请求均按 `socket.gethostbyname(MONITOR_PROXY)` 校验来源 IP，并安全解析 `CF-Connecting-IP` → `X-Forwarded-For` 首跳合法 IP → `X-Real-IP` → socket 对端 IP）
+  - `MONITOR_TRUST_PROXY=1`（信任反代覆写的转发 IP 请求头用于登录、订阅限流与下游设备监控；`server.py` 不可信直连下默认严格忽略转发头防伪造）
 - 会话 Cookie 自动升级为 `__Secure-vps_monitor; Path=/gate/; HttpOnly; SameSite=Strict; Secure`。
 
 #### 反向代理 21 条路径白名单（含 6 个 PWA 免登录静态路径）
@@ -348,11 +348,36 @@ private/                       # 0700，属主 99:100，容器内挂载 :ro
 | --- | --- | --- |
 | `/gate/subs/nodes` | `import_uri` (`uri`, 可选 `name`/`vpsId`/`policy`)；`add` / `edit` (`protocol`: `vless`/`hysteria2`/`ss`, `name`, `server`, `port`, `sni`, `vpsId`, `policy`, 协议字段)；`toggle` (`id`)；`reorder` (`order`: `[id...]`)；`remove` (`id`, `confirm: true`) | 自建节点支持独立连接地址 `server` 与 TLS `sni`；`vpsId` 关联监控卡片 ID，`policy` 可选 `inherit`/`demote`/`keep`/`exclude` |
 | `/gate/subs/upstreams` | `add` / `edit` (`name`, `url` 须公网 `https://`, `intervalMinutes`, `enabled`)；`toggle` (`id`)；`sync` (可选 `id`)；`remove` (`id`, `confirm: true`) | 定时同步上游订阅，内置 SSRF 拦截与失败缓存防雪崩 |
-| `/gate/subs/profiles` | `add` / `edit` (`name`, `scope`: `all`/`selected`, `nodeIds`, `upstreamIds`, `autoIncludeNew`, `orderMode`: `global`/`custom`, `customOrder`, `policy`, `useGlobalTemplate`, `template`)；`toggle` (`id`)；`reorder_nodes` (`id`, `order`)；`remove` (`id`, `confirm: true`) | 多订阅隔离管理，每套订阅拥有独立 32 字节高熵 Token |
+| `/gate/subs/profiles` | `add` / `edit` (`name`, `scope`: `all`/`selected`, `nodeIds`, `upstreamIds`, `autoIncludeNew`, `orderMode`: `global`/`custom`, `customOrder`, `policy`, `useGlobalTemplate`, `template`, `maxDevices`: `0–1000`, `limitAction`: `warn`/`block`)；`toggle` (`id`)；`reorder_nodes` (`id`, `order`)；`remove` (`id`, `confirm: true`) | 多订阅隔离管理，每套订阅拥有独立 32 字节高熵 Token、独立 24h 设备上限与超限策略（`warn` 仅预警 / `block` 超限返回 `403`） |
+| `/gate/subs/clients` | `block` / `unblock` (`subId`, `deviceKey`)；`clear` (`subId`, 可选 `keepBlocked: true/false`) | 下游设备监控与单设备手动拦截/解封，立即生效并原子持久化至 `state/sub_telemetry.json` |
 | `/gate/subs/settings` | `policy` (`demote`/`keep`/`exclude`), `template`, 可选 `subId` | 更新全局或指定订阅的 VPS 异常联动策略与 Mihomo YAML 模板 |
 | `/gate/subs/validate-template` | `template` | 离线校验 Mihomo YAML 模板语法与占位符（`{{PROXIES}}`, `{{PROXY_NAMES}}`, `{{CUSTOM_NAMES}}`, `{{UPSTREAM_NAMES}}`） |
 | `/gate/subs/export-url` | `client` (`shadowrocket`/`clash`/`surge`/`singbox`), 可选 `subId` | 返回完整订阅导出 URL（**切勿写入日志**） |
-| `/gate/subs/rotate-token` | `confirm: true`, 可选 `subId` | 轮换订阅 Token，旧链接立即失效 |
+| `/gate/subs/rotate-token` | `confirm: true`, 可选 `subId` | 轮换订阅 Token，旧链接立即失效并自动重置该订阅的下游遥测与旧拦截名单 |
+
+#### 下游设备监控与两级可控 Block 速查（v1.4.0+）
+
+1. **配置每条订阅的 24h 设备上限与超限策略**（`POST /gate/subs/profiles`）：
+   ```json
+   {
+     "action": "edit",
+     "id": "s0123456789abcdef",
+     "maxDevices": 5,
+     "limitAction": "block"
+   }
+   ```
+   - `maxDevices: 0` 表示不限制（默认）；正整数表示 24 小时内允许的最大活跃去重设备数（按 `normalized_ip + client_family + ua_fingerprint` 统计，独立存盘于 `state/sub_telemetry.json`，每订阅有界 LRU 上限 50 台并自动清理 30 天未活跃未拉黑记录）。
+   - `limitAction: "warn"`（默认）：超限仅在 `GET /gate/subs` 的 `subscriptions[].telemetry.overLimit` 标记预警，不阻断拉取。
+   - `limitAction: "block"`：已在 24 小时窗口内放行的活跃设备继续正常返回 `200`，超出上限的新设备返回 **`HTTP 403`**（`Cache-Control: no-store`）并记录 `limit_exceeded` 事件供审计。
+2. **查询下游统计与设备清单**（仅已登录 `GET /gate/subs` 返回，未登录与 `/sub/*` 绝不泄露）：
+   - 每条订阅的 `telemetry` 包含 `active24h`、`active7d`、`totalPulls`、`pulls24h`、`blockedDevices`、`limitBlocked24h`、`overLimit`、`lastPullAt` 以及 `clients[]`（每项含 `deviceKey`、`ip` 如 `198.51.100.10`、`clientFamily`、`clientLabel`、`format`、`uaSummary`、`firstSeenAt`、`lastSeenAt`、`pullCount`、`blocked`、`blockedReason`、`lastBlockedAt`、`blockedCount`）。
+3. **单设备手动拉黑 / 解封与清空记录**（`POST /gate/subs/clients`）：
+   ```json
+   { "action": "block",   "subId": "s0123456789abcdef", "deviceKey": "a1b2c3d4e5f60718" }
+   { "action": "unblock", "subId": "s0123456789abcdef", "deviceKey": "a1b2c3d4e5f60718" }
+   { "action": "clear",   "subId": "s0123456789abcdef", "keepBlocked": false }
+   ```
+   - `block` 立即生效并释放其 24h 活跃名额，来自 `198.51.100.10` 等目标设备的 `/sub/<token>` 拉取即刻返回 `HTTP 403`；执行 `/gate/subs/rotate-token` 时会自动清空该订阅的旧遥测与旧拦截名单。
 
 **客户端直出端点（免登录，高熵 Token 鉴权）：**
 - `GET /sub/<token>?client=shadowrocket`（Base64 URI）

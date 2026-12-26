@@ -29,6 +29,7 @@ import sources
 import sub_parser as sp
 
 VAULT_FILE = 'subs_vault.json'
+TELEMETRY_FILE = 'sub_telemetry.json'
 MAX_UPSTREAM_BYTES = 1024 * 1024  # 1 MiB
 MAX_CUSTOM_NODES = 200
 MAX_UPSTREAMS = 24
@@ -38,6 +39,11 @@ TOKEN_FAIL_WINDOW = 60
 TOKEN_FAIL_PER_IP = 12
 TOKEN_FAIL_GLOBAL = 60
 DEFAULT_SUB_NAME = '我的VPS'
+ALLOWED_LIMIT_ACTIONS = ('warn', 'block')
+MAX_DEVICES_CAP = 1000
+MAX_TELEMETRY_DEVICES = 50
+TELEMETRY_RETENTION_SECONDS = 30 * 86400
+TELEMETRY_FLUSH_INTERVAL = 20.0
 
 
 class SubError(ValueError):
@@ -61,6 +67,8 @@ class SubSnapshot:
     preview: tuple
     stats: dict
     etag: str
+    max_devices: int = 0
+    limit_action: str = 'warn'
 
 
 @dataclass(frozen=True)
@@ -258,6 +266,118 @@ def detect_client_format(client_param, user_agent):
     return 'shadowrocket'
 
 
+def normalize_ip(value):
+    """Normalize an IPv4/IPv6 string (unwrapping brackets, port, or IPv4-mapped IPv6)."""
+    if not isinstance(value, str):
+        return ''
+    text = value.strip()
+    if not text or len(text) > 128 or any(ord(c) < 33 or ord(c) == 127 for c in text):
+        return ''
+    if text.startswith('['):
+        end = text.find(']')
+        if end < 0:
+            return ''
+        text = text[1:end]
+    elif text.count(':') == 1:
+        host, port = text.rsplit(':', 1)
+        if port.isdigit():
+            text = host
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return ''
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.compressed
+
+
+def _header_value(headers, name):
+    if headers is None:
+        return ''
+    if hasattr(headers, 'get'):
+        val = headers.get(name)
+        if val is not None:
+            return str(val)
+    if isinstance(headers, dict):
+        low = name.lower()
+        for k, v in headers.items():
+            if str(k).lower() == low:
+                return str(v)
+    return ''
+
+
+def resolve_client_ip(headers, socket_ip, *, trust_proxy=False):
+    """Safely extract downstream client IP.
+
+    When trust_proxy is True (verified MONITOR_PROXY in nas_server.py or explicit
+    MONITOR_TRUST_PROXY=1), checks CF-Connecting-IP -> first valid hop of
+    X-Forwarded-For -> X-Real-IP -> socket peer IP.
+    When trust_proxy is False, strictly ignores all forwarded headers.
+    """
+    fallback = normalize_ip(str(socket_ip or '')) or 'unknown'
+    if not trust_proxy or headers is None:
+        return fallback
+
+    cf_ip = normalize_ip(_header_value(headers, 'CF-Connecting-IP'))
+    if cf_ip:
+        return cf_ip
+
+    xff = _header_value(headers, 'X-Forwarded-For')
+    if xff:
+        first_hop = xff.split(',', 1)[0].strip()
+        xff_ip = normalize_ip(first_hop)
+        if xff_ip:
+            return xff_ip
+
+    real_ip = normalize_ip(_header_value(headers, 'X-Real-IP'))
+    if real_ip:
+        return real_ip
+
+    return fallback
+
+
+def sanitize_ua_summary(user_agent, max_len=80):
+    """Return a clean, injection-safe, truncated plain-text User-Agent summary."""
+    raw = str(user_agent or '')
+    cleaned_chars = []
+    for ch in raw:
+        code = ord(ch)
+        if code < 32 or code == 127:
+            cleaned_chars.append(' ')
+        elif ch in '<>"\'`':
+            continue
+        else:
+            cleaned_chars.append(ch)
+    summary = ' '.join(''.join(cleaned_chars).split())
+    if not summary:
+        return 'Unknown'
+    if len(summary) > max_len:
+        return summary[:max_len - 1].rstrip() + '…'
+    return summary
+
+
+def classify_client_ua(user_agent):
+    """Classify User-Agent into (client_family, readable_label, sanitized_summary)."""
+    summary = sanitize_ua_summary(user_agent)
+    low = summary.lower()
+    if 'shadowrocket' in low:
+        return 'shadowrocket', 'Shadowrocket', summary
+    if any(k in low for k in ('sing-box', 'singbox', 'sfa/', 'sfi/', 'sfm/')) or low in ('sfa', 'sfi', 'sfm'):
+        return 'singbox', 'Sing-box', summary
+    if 'surge' in low:
+        return 'surge', 'Surge', summary
+    if any(k in low for k in ('clash', 'mihomo', 'openclash', 'stash', 'flclash', 'verge', 'meta')):
+        return 'clash', 'Clash / Mihomo', summary
+    return 'other', 'Browser / Other', summary
+
+
+def make_device_key(normalized_ip, client_family, ua_summary):
+    """Build a compact deterministic device key from (ip, client_family, ua_fingerprint)."""
+    ua_fp = sha256(str(ua_summary or '').lower().encode('utf-8')).hexdigest()[:12]
+    raw = f'{normalized_ip}|{client_family}|{ua_fp}'.encode('utf-8')
+    return sha256(raw).hexdigest()[:16]
+
+
 def health_from_monitor_view(view):
     """Extract lightweight VPS health map from Monitor.view() without exposing secrets."""
     health = {}
@@ -295,7 +415,8 @@ def health_from_monitor_view(view):
 
 def _new_profile(*, name=DEFAULT_SUB_NAME, token=None, rotated_at=None, policy='demote',
                  scope='all', node_ids=None, upstream_ids=None, auto_include_new=True,
-                 order_mode='global', custom_order=None, use_global_template=True, template=''):
+                 order_mode='global', custom_order=None, use_global_template=True, template='',
+                 max_devices=0, limit_action='warn'):
     return {
         'id': 's' + secrets.token_hex(8),
         'name': name,
@@ -311,6 +432,8 @@ def _new_profile(*, name=DEFAULT_SUB_NAME, token=None, rotated_at=None, policy='
         'policy': policy if policy in sp.ALLOWED_GLOBAL_POLICIES else 'demote',
         'useGlobalTemplate': bool(use_global_template),
         'template': str(template or ''),
+        'maxDevices': max_devices if isinstance(max_devices, int) and not isinstance(max_devices, bool) and 0 <= max_devices <= MAX_DEVICES_CAP else 0,
+        'limitAction': limit_action if limit_action in ALLOWED_LIMIT_ACTIONS else 'warn',
     }
 
 
@@ -339,6 +462,18 @@ def _save_vault(state_dir, vault):
     tmp.replace(state_dir / VAULT_FILE)
 
 
+def _save_telemetry(state_dir, telemetry_data):
+    state_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    sources.check(state_dir, True)
+    tmp = state_dir / (TELEMETRY_FILE + '.tmp')
+    with tmp.open('w', encoding='utf-8') as fh:
+        os.fchmod(fh.fileno(), 0o600)
+        json.dump(telemetry_data, fh, ensure_ascii=False, allow_nan=False)
+        fh.flush()
+        os.fsync(fh.fileno())
+    tmp.replace(state_dir / TELEMETRY_FILE)
+
+
 def _normalize_profile(raw, *, valid_node_ids, valid_up_ids):
     if not isinstance(raw, dict):
         raise ValueError('订阅配置项无效')
@@ -356,6 +491,12 @@ def _normalize_profile(raw, *, valid_node_ids, valid_up_ids):
     policy = raw.get('policy', 'demote')
     if policy not in sp.ALLOWED_GLOBAL_POLICIES:
         policy = 'demote'
+    raw_max = raw.get('maxDevices', 0)
+    if isinstance(raw_max, bool) or not isinstance(raw_max, int) or not 0 <= raw_max <= MAX_DEVICES_CAP:
+        raw_max = 0
+    limit_action = str(raw.get('limitAction', 'warn') or 'warn').strip().lower()
+    if limit_action not in ALLOWED_LIMIT_ACTIONS:
+        limit_action = 'warn'
     node_ids = [x for x in (raw.get('nodeIds') or []) if x in valid_node_ids]
     up_ids = [x for x in (raw.get('upstreamIds') or []) if x in valid_up_ids]
     custom_order = [x for x in (raw.get('customOrder') or []) if x in valid_node_ids]
@@ -378,6 +519,8 @@ def _normalize_profile(raw, *, valid_node_ids, valid_up_ids):
         'policy': policy,
         'useGlobalTemplate': bool(raw.get('useGlobalTemplate', True)),
         'template': str(raw.get('template') or ''),
+        'maxDevices': raw_max,
+        'limitAction': limit_action,
     }
 
 
@@ -389,13 +532,17 @@ class SubscriptionManager:
         self._fetcher = fetcher or fetch_upstream
         self._lock = threading.Lock()
         self._rate_lock = threading.Lock()
+        self._telemetry_lock = threading.Lock()
         self._ip_fails = {}
         self._global_fails = deque()
         self._health = {}
         self._stop = threading.Event()
         self._sync_thread = None
+        self._telemetry_dirty = False
+        self._telemetry_timer = None
 
         self._vault = self._load_or_init()
+        self._telemetry = self._load_telemetry()
         self._bundle = self._compile_bundle(self._vault, self._health)
 
     def _load_or_init(self):
@@ -454,6 +601,183 @@ class SubscriptionManager:
             _save_vault(self.state_dir, data)
         return data
 
+    def _load_telemetry(self):
+        path = self.state_dir / TELEMETRY_FILE
+        empty = {'version': 1, 'subscriptions': {}}
+        if not path.exists():
+            return empty
+        try:
+            sources.check(path)
+            raw = json.loads(path.read_bytes())
+        except Exception:
+            return empty
+        if not isinstance(raw, dict):
+            return empty
+        raw_subs = raw.get('subscriptions')
+        if not isinstance(raw_subs, dict):
+            return empty
+        now = int(time.time())
+        cleaned_subs = {}
+        for sid, bucket in raw_subs.items():
+            if not isinstance(sid, str) or not isinstance(bucket, dict):
+                continue
+            devices = {}
+            raw_devs = bucket.get('devices')
+            if isinstance(raw_devs, dict):
+                for dkey, dev in raw_devs.items():
+                    if not isinstance(dkey, str) or not isinstance(dev, dict):
+                        continue
+                    norm_ip = normalize_ip(str(dev.get('ip') or '')) or str(dev.get('ip') or 'unknown')[:64]
+                    fam = str(dev.get('clientFamily') or 'other')
+                    if fam not in ('shadowrocket', 'clash', 'surge', 'singbox', 'other'):
+                        fam = 'other'
+                    label_map = {
+                        'shadowrocket': 'Shadowrocket',
+                        'clash': 'Clash / Mihomo',
+                        'surge': 'Surge',
+                        'singbox': 'Sing-box',
+                        'other': 'Browser / Other',
+                    }
+                    fmt = str(dev.get('format') or 'shadowrocket')
+                    if fmt not in ('shadowrocket', 'clash', 'surge', 'singbox'):
+                        fmt = 'shadowrocket'
+                    first_seen = int(dev.get('firstSeenAt') or now)
+                    last_seen = int(dev.get('lastSeenAt') or first_seen)
+                    last_allowed = dev.get('lastAllowedAt')
+                    last_allowed = int(last_allowed) if isinstance(last_allowed, (int, float)) else None
+                    last_blocked = dev.get('lastBlockedAt')
+                    last_blocked = int(last_blocked) if isinstance(last_blocked, (int, float)) else None
+                    blocked_reason = str(dev.get('blockedReason') or '')
+                    if blocked_reason not in ('', 'manual', 'limit_exceeded'):
+                        blocked_reason = ''
+                    devices[dkey[:32]] = {
+                        'deviceKey': dkey[:32],
+                        'ip': norm_ip,
+                        'clientFamily': fam,
+                        'clientLabel': label_map[fam],
+                        'format': fmt,
+                        'uaSummary': sanitize_ua_summary(dev.get('uaSummary', '')),
+                        'firstSeenAt': first_seen,
+                        'lastSeenAt': last_seen,
+                        'lastAllowedAt': last_allowed,
+                        'pullCount': max(0, int(dev.get('pullCount') or 0)),
+                        'blocked': bool(dev.get('blocked', False)),
+                        'blockedReason': blocked_reason,
+                        'lastBlockedAt': last_blocked,
+                        'blockedCount': max(0, int(dev.get('blockedCount') or 0)),
+                    }
+            hourly_pulls = {}
+            if isinstance(bucket.get('hourlyPulls'), dict):
+                for hk, hv in bucket['hourlyPulls'].items():
+                    if str(hk).isdigit() and isinstance(hv, int) and hv > 0:
+                        hourly_pulls[str(hk)] = hv
+            hourly_blocks = {}
+            if isinstance(bucket.get('hourlyLimitBlocks'), dict):
+                for hk, hv in bucket['hourlyLimitBlocks'].items():
+                    if str(hk).isdigit() and isinstance(hv, int) and hv > 0:
+                        hourly_blocks[str(hk)] = hv
+            cleaned_bucket = {
+                'totalPulls': max(0, int(bucket.get('totalPulls') or 0)),
+                'lastPullAt': int(bucket['lastPullAt']) if isinstance(bucket.get('lastPullAt'), (int, float)) else None,
+                'hourlyPulls': hourly_pulls,
+                'hourlyLimitBlocks': hourly_blocks,
+                'devices': devices,
+            }
+            self._prune_bucket_locked(cleaned_bucket, now)
+            cleaned_subs[sid] = cleaned_bucket
+        return {'version': 1, 'subscriptions': cleaned_subs}
+
+    def _prune_bucket_locked(self, bucket, now):
+        cutoff_hour = now - 86400 - 3600
+        for field in ('hourlyPulls', 'hourlyLimitBlocks'):
+            hmap = bucket.get(field)
+            if isinstance(hmap, dict) and hmap:
+                stale = [k for k in hmap if not k.isdigit() or int(k) < cutoff_hour]
+                for k in stale:
+                    hmap.pop(k, None)
+        devices = bucket.get('devices')
+        if not isinstance(devices, dict) or not devices:
+            return
+        retention_cutoff = now - TELEMETRY_RETENTION_SECONDS
+        stale_keys = [
+            k for k, d in devices.items()
+            if not d.get('blocked') and int(d.get('lastSeenAt') or 0) < retention_cutoff
+        ]
+        for k in stale_keys:
+            devices.pop(k, None)
+        if len(devices) > MAX_TELEMETRY_DEVICES:
+            # Evict oldest unblocked devices first; only evict blocked if cap still exceeded.
+            ranked = sorted(
+                devices.items(),
+                key=lambda item: (bool(item[1].get('blocked')), int(item[1].get('lastSeenAt') or 0)),
+            )
+            excess = len(devices) - MAX_TELEMETRY_DEVICES
+            for k, _ in ranked[:excess]:
+                devices.pop(k, None)
+
+    def _schedule_telemetry_flush_locked(self):
+        self._telemetry_dirty = True
+        if self._stop.is_set():
+            return
+        if self._telemetry_timer is None or not self._telemetry_timer.is_alive():
+            timer = threading.Timer(TELEMETRY_FLUSH_INTERVAL, self._debounced_telemetry_flush)
+            timer.daemon = True
+            timer.name = 'sub-telemetry-flush'
+            self._telemetry_timer = timer
+            timer.start()
+
+    def _debounced_telemetry_flush(self):
+        try:
+            self.flush_telemetry()
+        except Exception:
+            pass
+
+    def flush_telemetry(self, *, force=False):
+        """Atomically persist pending downstream telemetry to state/sub_telemetry.json."""
+        with self._telemetry_lock:
+            if not force and not self._telemetry_dirty:
+                return False
+            snapshot = json.loads(json.dumps(self._telemetry))
+            self._telemetry_dirty = False
+            self._telemetry_timer = None
+        try:
+            _save_telemetry(self.state_dir, snapshot)
+            return True
+        except OSError:
+            with self._telemetry_lock:
+                self._telemetry_dirty = True
+            raise
+
+    def _save_telemetry_now_locked(self):
+        timer = self._telemetry_timer
+        if timer is not None:
+            timer.cancel()
+            self._telemetry_timer = None
+        snapshot = json.loads(json.dumps(self._telemetry))
+        self._telemetry_dirty = False
+        _save_telemetry(self.state_dir, snapshot)
+
+    def _reset_sub_telemetry(self, sub_id, *, keep_blocked=False):
+        with self._telemetry_lock:
+            subs_map = self._telemetry.setdefault('subscriptions', {})
+            if keep_blocked and sub_id in subs_map:
+                old = subs_map[sub_id]
+                kept_devs = {
+                    k: dict(v)
+                    for k, v in (old.get('devices') or {}).items()
+                    if v.get('blocked')
+                }
+                subs_map[sub_id] = {
+                    'totalPulls': 0,
+                    'lastPullAt': None,
+                    'hourlyPulls': {},
+                    'hourlyLimitBlocks': {},
+                    'devices': kept_devs,
+                }
+            else:
+                subs_map.pop(sub_id, None)
+            self._save_telemetry_now_locked()
+
     def start(self):
         if self._sync_thread is not None and self._sync_thread.is_alive():
             return
@@ -462,6 +786,15 @@ class SubscriptionManager:
 
     def close(self):
         self._stop.set()
+        with self._telemetry_lock:
+            timer = self._telemetry_timer
+            self._telemetry_timer = None
+        if timer is not None:
+            timer.cancel()
+        try:
+            self.flush_telemetry()
+        except Exception:
+            pass
         if self._sync_thread is not None and self._sync_thread.is_alive():
             self._sync_thread.join(timeout=3)
 
@@ -469,6 +802,10 @@ class SubscriptionManager:
         while not self._stop.is_set():
             try:
                 self.sync_due()
+            except Exception:
+                pass
+            try:
+                self.flush_telemetry()
             except Exception:
                 pass
             self._stop.wait(15)
@@ -692,6 +1029,8 @@ class SubscriptionManager:
             preview=tuple(preview_list),
             stats=stats,
             etag=etag,
+            max_devices=int(profile.get('maxDevices', 0) or 0),
+            limit_action=str(profile.get('limitAction', 'warn') or 'warn'),
         )
 
     def _compile_bundle(self, vault, health):
@@ -733,8 +1072,202 @@ class SubscriptionManager:
             bucket.append(now)
             return True
 
+    def _record_and_check_client(self, snap, *, fmt, user_agent, client_ip):
+        """Evaluate manual/limit block rules and update in-memory telemetry (zero disk I/O)."""
+        now = int(time.time())
+        cutoff_24h = now - 86400
+        hour_key = str((now // 3600) * 3600)
+        norm_ip = normalize_ip(str(client_ip or '')) or 'unknown'
+        family, label, ua_summary = classify_client_ua(user_agent)
+        dkey = make_device_key(norm_ip, family, ua_summary)
+
+        with self._telemetry_lock:
+            subs_map = self._telemetry.setdefault('subscriptions', {})
+            bucket = subs_map.get(snap.sub_id)
+            if bucket is None:
+                bucket = {
+                    'totalPulls': 0,
+                    'lastPullAt': None,
+                    'hourlyPulls': {},
+                    'hourlyLimitBlocks': {},
+                    'devices': {},
+                }
+                subs_map[snap.sub_id] = bucket
+            devices = bucket.setdefault('devices', {})
+            dev = devices.get(dkey)
+
+            # 1. Manual per-device block check (immediate HTTP 403)
+            if dev is not None and dev.get('blocked'):
+                dev['lastSeenAt'] = now
+                dev['lastBlockedAt'] = now
+                dev['blockedReason'] = 'manual'
+                dev['blockedCount'] = int(dev.get('blockedCount') or 0) + 1
+                dev['format'] = fmt
+                dev['uaSummary'] = ua_summary
+                self._schedule_telemetry_flush_locked()
+                return False
+
+            # 2. Optional 24h device-limit auto-block (existing 24h allowed devices keep working)
+            max_devices = int(snap.max_devices or 0)
+            if max_devices > 0 and snap.limit_action == 'block':
+                already_allowed_24h = (
+                    dev is not None
+                    and isinstance(dev.get('lastAllowedAt'), int)
+                    and dev['lastAllowedAt'] >= cutoff_24h
+                )
+                if not already_allowed_24h:
+                    active_24h = sum(
+                        1 for d in devices.values()
+                        if not d.get('blocked')
+                        and isinstance(d.get('lastAllowedAt'), int)
+                        and d['lastAllowedAt'] >= cutoff_24h
+                    )
+                    if active_24h >= max_devices:
+                        if dev is None:
+                            dev = {
+                                'deviceKey': dkey,
+                                'ip': norm_ip,
+                                'clientFamily': family,
+                                'clientLabel': label,
+                                'format': fmt,
+                                'uaSummary': ua_summary,
+                                'firstSeenAt': now,
+                                'lastSeenAt': now,
+                                'lastAllowedAt': None,
+                                'pullCount': 0,
+                                'blocked': False,
+                                'blockedReason': 'limit_exceeded',
+                                'lastBlockedAt': now,
+                                'blockedCount': 1,
+                            }
+                            devices[dkey] = dev
+                        else:
+                            dev['lastSeenAt'] = now
+                            dev['format'] = fmt
+                            dev['uaSummary'] = ua_summary
+                            dev['blockedReason'] = 'limit_exceeded'
+                            dev['lastBlockedAt'] = now
+                            dev['blockedCount'] = int(dev.get('blockedCount') or 0) + 1
+                        hblocks = bucket.setdefault('hourlyLimitBlocks', {})
+                        hblocks[hour_key] = int(hblocks.get(hour_key) or 0) + 1
+                        self._prune_bucket_locked(bucket, now)
+                        self._schedule_telemetry_flush_locked()
+                        return False
+
+            # 3. Allowed pull
+            if dev is None:
+                dev = {
+                    'deviceKey': dkey,
+                    'ip': norm_ip,
+                    'clientFamily': family,
+                    'clientLabel': label,
+                    'format': fmt,
+                    'uaSummary': ua_summary,
+                    'firstSeenAt': now,
+                    'lastSeenAt': now,
+                    'lastAllowedAt': now,
+                    'pullCount': 1,
+                    'blocked': False,
+                    'blockedReason': '',
+                    'lastBlockedAt': None,
+                    'blockedCount': 0,
+                }
+                devices[dkey] = dev
+            else:
+                dev['ip'] = norm_ip
+                dev['clientFamily'] = family
+                dev['clientLabel'] = label
+                dev['format'] = fmt
+                dev['uaSummary'] = ua_summary
+                dev['lastSeenAt'] = now
+                dev['lastAllowedAt'] = now
+                dev['pullCount'] = int(dev.get('pullCount') or 0) + 1
+                if dev.get('blockedReason') == 'limit_exceeded':
+                    dev['blockedReason'] = ''
+
+            bucket['totalPulls'] = int(bucket.get('totalPulls') or 0) + 1
+            bucket['lastPullAt'] = now
+            hpulls = bucket.setdefault('hourlyPulls', {})
+            hpulls[hour_key] = int(hpulls.get(hour_key) or 0) + 1
+            self._prune_bucket_locked(bucket, now)
+            self._schedule_telemetry_flush_locked()
+            return True
+
+    def _summarize_telemetry(self, sub_id, max_devices=0, limit_action='warn'):
+        now = int(time.time())
+        cutoff_24h = now - 86400
+        cutoff_7d = now - 7 * 86400
+        cutoff_hour = now - 86400 - 3599
+        with self._telemetry_lock:
+            bucket = self._telemetry.get('subscriptions', {}).get(sub_id)
+            if not bucket:
+                return {
+                    'active24h': 0,
+                    'active7d': 0,
+                    'totalPulls': 0,
+                    'pulls24h': 0,
+                    'blockedDevices': 0,
+                    'limitBlocked24h': 0,
+                    'overLimit': False,
+                    'lastPullAt': None,
+                    'clients': [],
+                }
+            self._prune_bucket_locked(bucket, now)
+            devices = list((bucket.get('devices') or {}).values())
+            active_24h = 0
+            active_7d = 0
+            blocked_devices = 0
+            client_rows = []
+            for d in devices:
+                is_blocked = bool(d.get('blocked', False))
+                last_allowed = d.get('lastAllowedAt')
+                is_active_24h = (not is_blocked) and isinstance(last_allowed, int) and last_allowed >= cutoff_24h
+                is_active_7d = (not is_blocked) and isinstance(last_allowed, int) and last_allowed >= cutoff_7d
+                if is_blocked:
+                    blocked_devices += 1
+                if is_active_24h:
+                    active_24h += 1
+                if is_active_7d:
+                    active_7d += 1
+                client_rows.append({
+                    'deviceKey': d['deviceKey'],
+                    'ip': d['ip'],
+                    'clientFamily': d['clientFamily'],
+                    'clientLabel': d['clientLabel'],
+                    'format': d['format'],
+                    'uaSummary': d['uaSummary'],
+                    'firstSeenAt': d['firstSeenAt'],
+                    'lastSeenAt': d['lastSeenAt'],
+                    'pullCount': int(d.get('pullCount') or 0),
+                    'blocked': is_blocked,
+                    'blockedReason': d.get('blockedReason', ''),
+                    'lastBlockedAt': d.get('lastBlockedAt'),
+                    'blockedCount': int(d.get('blockedCount') or 0),
+                    'active24h': is_active_24h,
+                })
+            client_rows.sort(key=lambda r: (-int(r['lastSeenAt'] or 0), -int(r['pullCount'] or 0)))
+            pulls_24h = sum(
+                int(v) for k, v in (bucket.get('hourlyPulls') or {}).items()
+                if str(k).isdigit() and int(k) >= cutoff_hour
+            )
+            limit_blocked_24h = sum(
+                int(v) for k, v in (bucket.get('hourlyLimitBlocks') or {}).items()
+                if str(k).isdigit() and int(k) >= cutoff_hour
+            )
+            return {
+                'active24h': active_24h,
+                'active7d': active_7d,
+                'totalPulls': int(bucket.get('totalPulls') or 0),
+                'pulls24h': pulls_24h,
+                'blockedDevices': blocked_devices,
+                'limitBlocked24h': limit_blocked_24h,
+                'overLimit': bool(max_devices > 0 and active_24h > max_devices),
+                'lastPullAt': bucket.get('lastPullAt'),
+                'clients': client_rows,
+            }
+
     def export(self, provided_token, *, client_param='', user_agent='', client_ip='127.0.0.1'):
-        """Lock-free, zero-disk-I/O subscription export with constant-time multi-token lookup.
+        """Zero-disk-I/O subscription export with constant-time multi-token lookup and client policy.
 
         Returns (status_code, body_bytes, mime_type, filename).
         """
@@ -758,6 +1291,9 @@ class SubscriptionManager:
             return 403, b'Forbidden\n', 'text/plain', ''
 
         fmt = detect_client_format(client_param, user_agent)
+        if not self._record_and_check_client(matched, fmt=fmt, user_agent=user_agent, client_ip=client_ip):
+            return 403, b'Forbidden\n', 'text/plain', ''
+
         if fmt == 'clash':
             return 200, matched.clash_bytes, 'text/yaml', 'vps-monitor.yaml'
         if fmt == 'surge':
@@ -837,6 +1373,10 @@ class SubscriptionManager:
         }
 
     def _sanitize_profile(self, profile, snap):
+        max_devices = int(profile.get('maxDevices', 0) or 0)
+        limit_action = str(profile.get('limitAction', 'warn') or 'warn')
+        if limit_action not in ALLOWED_LIMIT_ACTIONS:
+            limit_action = 'warn'
         return {
             'id': profile['id'],
             'name': profile['name'],
@@ -852,6 +1392,9 @@ class SubscriptionManager:
             'policy': profile.get('policy', 'demote'),
             'useGlobalTemplate': bool(profile.get('useGlobalTemplate', True)),
             'template': profile.get('template', ''),
+            'maxDevices': max_devices,
+            'limitAction': limit_action,
+            'telemetry': self._summarize_telemetry(profile['id'], max_devices=max_devices, limit_action=limit_action),
             'preview': list(snap.preview) if snap else [],
             'stats': dict(snap.stats) if snap else {},
         }
@@ -927,8 +1470,53 @@ class SubscriptionManager:
             self._vault = new_vault
             self._bundle = self._compile_bundle(self._vault, self._health)
             rotated_id = profile['id']
+        # Reset downstream telemetry & old blocklist for the rotated subscription
+        self._reset_sub_telemetry(rotated_id, keep_blocked=False)
         res = self.overview(vps_options=vps_options)
         res['changed'] = rotated_id
+        return res
+
+    def mutate_clients(self, body, *, vps_options=None):
+        """Manage downstream client blocklist and telemetry records (authenticated POST only)."""
+        if not isinstance(body, dict):
+            raise SubError('请求内容无效')
+        action = body.get('action')
+        if action not in ('block', 'unblock', 'clear'):
+            raise SubError('未知下游设备操作')
+
+        with self._lock:
+            profile = self._find_profile(self._vault, body.get('subId') or None)
+            sub_id = profile['id']
+
+        if action == 'clear':
+            keep_blocked = bool(body.get('keepBlocked', False))
+            self._reset_sub_telemetry(sub_id, keep_blocked=keep_blocked)
+            res = self.overview(vps_options=vps_options)
+            res['changed'] = sub_id
+            return res
+
+        device_key = str(body.get('deviceKey') or '').strip()
+        if not device_key or len(device_key) > 32:
+            raise SubError('设备标识无效')
+
+        now = int(time.time())
+        with self._telemetry_lock:
+            bucket = self._telemetry.get('subscriptions', {}).get(sub_id)
+            devices = bucket.get('devices', {}) if bucket else {}
+            dev = devices.get(device_key)
+            if dev is None:
+                raise SubError('下游设备记录不存在', status=404)
+            if action == 'block':
+                dev['blocked'] = True
+                dev['blockedReason'] = 'manual'
+                dev['lastBlockedAt'] = now
+            else:
+                dev['blocked'] = False
+                dev['blockedReason'] = ''
+            self._save_telemetry_now_locked()
+
+        res = self.overview(vps_options=vps_options)
+        res['changed'] = device_key
         return res
 
     def mutate_profile(self, body, *, vps_options=None):
@@ -970,6 +1558,8 @@ class SubscriptionManager:
                 node_ids = list(dict.fromkeys(x for x in (body.get('nodeIds') or []) if x in valid_node_ids))
                 up_ids = list(dict.fromkeys(x for x in (body.get('upstreamIds') or []) if x in valid_up_ids))
                 custom_order = list(dict.fromkeys(x for x in (body.get('customOrder') or []) if x in valid_node_ids))
+                max_devices = _validate_max_devices(body.get('maxDevices', 0))
+                limit_action = _validate_limit_action(body.get('limitAction', 'warn'))
                 entry = _new_profile(
                     name=name,
                     policy=policy,
@@ -981,6 +1571,8 @@ class SubscriptionManager:
                     custom_order=custom_order,
                     use_global_template=use_global_tpl,
                     template=tpl if not use_global_tpl else '',
+                    max_devices=max_devices,
+                    limit_action=limit_action,
                 )
                 entry['enabled'] = bool(body.get('enabled', True))
                 subs.append(entry)
@@ -1038,6 +1630,10 @@ class SubscriptionManager:
                     entry['template'] = tpl
                 elif not entry['useGlobalTemplate'] and not entry.get('template'):
                     entry['template'] = new_vault.get('template', sp.DEFAULT_CLASH_TEMPLATE)
+                if 'maxDevices' in body:
+                    entry['maxDevices'] = _validate_max_devices(body['maxDevices'])
+                if 'limitAction' in body:
+                    entry['limitAction'] = _validate_limit_action(body['limitAction'])
                 changed = entry['id']
 
             elif action == 'toggle':
@@ -1070,6 +1666,9 @@ class SubscriptionManager:
             _save_vault(self.state_dir, new_vault)
             self._vault = new_vault
             self._bundle = self._compile_bundle(self._vault, self._health)
+
+        if action == 'remove':
+            self._reset_sub_telemetry(changed, keep_blocked=False)
 
         result = self.overview(vps_options=vps_options)
         result['changed'] = changed
@@ -1410,3 +2009,27 @@ def _validate_interval(value):
     if type(value) is not int or not (value == 0 or 5 <= value <= 1440):
         raise SubError('同步间隔应为 0（仅手动）或 5 至 1440 分钟')
     return value
+
+
+def _validate_max_devices(value):
+    if isinstance(value, bool):
+        raise SubError('设备数上限无效')
+    if value is None or value == '':
+        return 0
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        if not text.isdigit():
+            raise SubError('设备数上限应为 0 至 1000 之间的整数')
+        value = int(text)
+    if type(value) is not int or not 0 <= value <= MAX_DEVICES_CAP:
+        raise SubError('设备数上限应为 0（不限制）至 1000 之间的整数')
+    return value
+
+
+def _validate_limit_action(value):
+    val = str(value if value is not None else 'warn').strip().lower()
+    if val not in ALLOWED_LIMIT_ACTIONS:
+        raise SubError('超限策略无效，仅支持 warn 或 block')
+    return val

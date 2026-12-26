@@ -75,6 +75,7 @@ Mantispa 面向所有标准 Linux VPS 与多协议节点设计，无论你的机
 | **极简轻量 · 零外部数据库** | Python 3.11+ 单进程运行，**零第三方 Python 运行依赖**、零前端构建工具链、零外部 CDN/字体；纯本地 JSON 原子持久化（`fsync + replace`），支持在设置页拖拽或按键自由调整所有监控服务卡片排序并即时同步总览页，容器常驻内存仅约 **35 MiB RSS**，适配 NAS / Unraid / 低配小鸡长期常驻。 |
 | **监控健康度实时联动订阅** | 自建代理节点可一键关联受监控 VPS；当关联主机**离线**或**月流量耗尽**时，自动按订阅或节点策略执行 **沉底备用 / 保持原序 / 排除导出**，并内置**防空订阅兜底保护**，避免极端故障下返回空配置。 |
 | **四端原生导出 + UA 自动识别** | 支持多套独立订阅配置（各自独立高熵 Token、节点范围、排序与模板），经内存预编译快照亚毫秒直出（本地实测 p95 `< 0.5 ms`）：<br>• **Shadowrocket / V2Ray**（Base64 URI 列表）<br>• **Clash / Mihomo / OpenClash**（YAML + 可视化代码抽屉实时语法校验）<br>• **Surge**（`.conf`，自动过滤不兼容协议并防 INI 注入）<br>• **Sing-box 1.11+**（现代 JSON，含 IPv6 与私网直连规则）<br>严格分离连接地址 `server` 与 TLS `sni`，并支持依据 `User-Agent` 自动匹配导出格式。 |
+| **下游设备监控与可选 Block 拦截** | 安全解析可信反向代理 / Cloudflare Tunnel 真实下游 IP（不可信直连默认忽略伪造转发头），按订阅实时统计 24h / 7d 活跃去重设备数与累计拉取频次（独立落盘至 `state/sub_telemetry.json`，不触碰密钥库）；每条订阅支持独立配置 **24h 设备上限 + 仅预警 / 超限自动拦截 (`403`)** 以及**单设备一键 Block / 解封**，既防链接泄露滥用又不误伤已有活跃设备。 |
 | **10 套整页级内置主题** | 不仅是换色，而是完整重塑布局、排版与交互语言：<br>• **旗舰主题（3 套）**：**液态玻璃（`glass`，默认）**、**暗夜曜石（`obsidian`，左侧导览栏）**、**瑞士精密（`swiss`，建筑网格线条）**<br>• **经典主题（7 套）**：卡片、真实终端、ASCII、活动监视器、机房监控墙、电子墨水、复古掌机 |
 | **移动端适配 & PWA 桌面安装** | 手机端（375–430px）自动切换悬浮磨砂底部 Dock 与底部抽屉，零横向溢出；内置标准 Web App Manifest、高清无元数据 PNG 图标与零缓存敏感数据的极简 Service Worker，支持 **Android Chrome 安装应用**与 **iOS / iPadOS 添加到主屏幕**全屏独立运行，状态栏 `theme-color` 随 10 套主题自动同步。 |
 | **纵深安全隔离** | 单密码强会话（`HttpOnly; SameSite=Strict`，HTTPS 反向代理下自动启用 `__Secure-` + `Secure`）、`Host`/`Origin` CSRF 防护、只读根文件系统、非 root 运行（`UID 99 / GID 100`）、`0600` 独立订阅密钥库、`/sub/<token>` 恒定时间比对与 `Cache-Control: no-store` 防泄露。 |
@@ -219,7 +220,7 @@ monitor.example.com {
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `MONITOR_CONFIG` | `/private`（容器内） | 只读私有配置目录（仅需 `password`），目录 `0700`、文件 `0600` |
-| `MONITOR_STATE` | `/state`（容器内） | 持久化状态目录（`status.json`、`subs_vault.json`），权限 `0700` |
+| `MONITOR_STATE` | `/state`（容器内） | 持久化状态目录（`status.json`、`subs_vault.json`、`sub_telemetry.json`），权限 `0700` |
 | `MONITOR_INGEST_URL` | `http://127.0.0.1:8080` | 探针上报与订阅导出链接的公开根地址（公网部署须为 `https://`） |
 | `MONITOR_PROXY` | `CaddyV2` | `nas_server.py` 模式下唯一允许连接后端的反向代理容器名/主机 |
 | `MONITOR_TRUST_PROXY` | `0` | 设为 `1` 时读取反向代理覆写的 `X-Real-IP` 用于限流 |
@@ -236,7 +237,7 @@ monitor.example.com {
 
 | 层级 | 设计实现 |
 | --- | --- |
-| **持久化与权限边界** | 监控状态位于 `state/status.json`，节点凭证与订阅 Token 隔离存储于 `state/subs_vault.json`（均 `0600` 原子写入，目录 `0700`）；前端 DOM、`/gate/status` 与 `GET /gate/subs` 永不回传明文密码、UUID 或完整 Token。 |
+| **持久化与权限边界** | 监控状态位于 `state/status.json`，节点凭证与订阅 Token 隔离存储于 `state/subs_vault.json`，下游设备遥测独立存储于 `state/sub_telemetry.json`（均 `0600` 原子写入，目录 `0700`）；前端 DOM、`/gate/status`、`/sub/*` 与 `GET /gate/subs` 永不回传明文密码、UUID 或完整 Token。 |
 | **管理端认证与防 CSRF** | 单密码 SHA-256 恒定时间校验 + 登录失败限流（`429`）；会话 Cookie 严格设置 `HttpOnly; SameSite=Strict`（HTTPS 下启用 `__Secure-` + `Secure`）；所有写操作校验 `Host` 与 `Origin`；严格 CSP（`default-src 'none'`）。 |
 | **订阅端点安全** | 每个订阅拥有独立 32 字节高熵 Token，采用 `secrets.compare_digest` 恒定时间比对、错误尝试限流 `429` 与 `Cache-Control: no-store`，支持一键刷新轮换 Token 且可单独停用。 |
 | **出站防护与反注入** | 上游订阅默认仅允许公网 `https://` 并直连已解析校验的公网 IP（防 DNS 重绑定与 SSRF，单次上限 1 MiB）；严格防御 YAML、Surge INI 与控制字符注入。 |

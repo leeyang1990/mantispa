@@ -82,7 +82,9 @@ def exercise(browser, read_only):
                 'subscriptions':[{
                     'id':'default','name':'我的VPS','enabled':True,'tokenMask':'••••••••••••','tokenRotatedAt':1000000000,
                     'scope':'all','nodeIds':[],'upstreamIds':[],'autoIncludeNew':True,'orderMode':'global','customOrder':[],
-                    'policy':'demote','useGlobalTemplate':True,'template':'','preview':[],'stats':stats,
+                    'policy':'demote','useGlobalTemplate':True,'template':'','maxDevices':0,'limitAction':'warn',
+                    'telemetry':{'active24h':0,'active7d':0,'totalPulls':0,'pulls24h':0,'blockedDevices':0,'limitBlocked24h':0,'overLimit':False,'lastPullAt':None,'clients':[]},
+                    'preview':[],'stats':stats,
                 }],
                 'template':'proxies:\n  {{PROXIES}}\n','vpsOptions':[],
             })
@@ -557,6 +559,176 @@ def desktop_reorder_e2e(browser):
                 httpd.monitor.close()
 
 
+def subs_clients_e2e(browser):
+    """Exercise downstream device telemetry, limit warn/block, manual block/unblock, clear & 10-theme drawer layout."""
+    import http.client
+    import json
+    import secrets
+    import tempfile
+    import threading
+    from unittest.mock import patch
+    import access
+    import monitor
+    import server
+    import sources
+    import subscriptions as subs_mod
+
+    with tempfile.TemporaryDirectory() as path:
+        root=Path(path)
+        private=root/'private'
+        state=root/'state'
+        private.mkdir(mode=0o700)
+        state.mkdir(mode=0o700)
+        password=secrets.token_urlsafe(24)
+        (private/'password').write_text(password)
+        (private/'password').chmod(0o600)
+        with patch.dict(os.environ,{'MONITOR_TRUST_PROXY':'1'}), \
+                patch.object(sources,'CONFIG',private), patch.object(access,'CONFIG',private), \
+                patch.object(monitor,'STATE',state), patch.object(sources,'STATE',state), \
+                server.Server(('127.0.0.1',0),server.Handler) as httpd:
+            httpd.monitor=monitor.Monitor('test')
+            httpd.gate=access.Access()
+            httpd.subs=subs_mod.SubscriptionManager(state_dir=state)
+            threading.Thread(target=httpd.serve_forever,args=(0.05,),daemon=True).start()
+            base='http://127.0.0.1:'+str(httpd.server_port)
+
+            def pull_sub(token, ip, ua, client='clash'):
+                con=http.client.HTTPConnection('127.0.0.1',httpd.server_port,timeout=5)
+                con.request('GET',f'/sub/{token}?client={client}',headers={
+                    'Host':f'127.0.0.1:{httpd.server_port}',
+                    'CF-Connecting-IP':ip,
+                    'User-Agent':ua,
+                })
+                res=con.getresponse()
+                res.read()
+                con.close()
+                return res.status
+
+            # Seed one synthetic node
+            httpd.subs.mutate_node({
+                'action':'add',
+                'node':{
+                    'name':'Demo-SS','protocol':'ss','server':'edge.example.com','port':8388,
+                    'cipher':'aes-256-gcm','password':'demo-ss-placeholder-pw',
+                },
+            })
+            token=json.loads((state/'subs_vault.json').read_bytes())['subscriptions'][0]['token']
+
+            context=browser.new_context(viewport={'width':1280,'height':720},service_workers='block')
+            page=context.new_page()
+            page.set_default_timeout(5000)
+            console_errors=[]
+            page_errors=[]
+            page.on('console',lambda msg: console_errors.append(msg.text) if msg.type=='error' and 'status of 401' not in msg.text else None)
+            page.on('pageerror',lambda err: page_errors.append(str(err)))
+            find=page.locator
+            try:
+                page.goto(base+'/#subs')
+                page.wait_for_selector('#password')
+                page.fill('#password',password)
+                page.press('#password','Enter')
+                page.wait_for_selector('#subExportBox .sub-client-strip')
+
+                # 1. Edit profile to maxDevices=2, limitAction='warn'
+                find('#subExportBox [data-prof-edit]').click()
+                page.wait_for_selector('#subForm input[name="maxDevices"]')
+                page.fill('#subForm input[name="maxDevices"]','2')
+                find('#subForm [data-seg-key="limitAction"][data-seg-val="warn"]').click()
+                find('#subSaveBtn').click()
+                page.wait_for_selector('#subSaveBtn',state='hidden')
+                assert '0 / 2 设备' in find('#subExportBox .sub-client-strip').inner_text()
+
+                # 2. Simulate 3 distinct downstream devices pulling (warn mode -> all 200 + overLimit warning)
+                assert pull_sub(token,'198.51.100.10','Shadowrocket/2.2.50','shadowrocket')==200
+                assert pull_sub(token,'198.51.100.11','ClashMeta/1.18.0','clash')==200
+                assert pull_sub(token,'198.51.100.12','Surge/5.8.0','surge')==200
+
+                page.reload()
+                page.wait_for_selector('#subExportBox .sub-client-strip')
+                strip_text=find('#subExportBox .sub-client-strip').inner_text()
+                assert '3 / 2 设备' in strip_text, strip_text
+                assert '累计拉取 3 次' in strip_text, strip_text
+                assert '超出上限' in strip_text, strip_text
+
+                # 3. Verify 10-theme + desktop / iPad / mobile drawer layout, touch targets >= 44px, zero overflow
+                for vw, vh, is_mob in [(1280,720,False),(820,1180,False),(390,844,True)]:
+                    page.set_viewport_size({'width':vw,'height':vh})
+                    for style in LOOKS:
+                        page.evaluate("(s) => { localStorage.setItem('monitor-look', s); setTheme(s); }", style)
+                        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (style, vw)
+                        find('[data-open-clients]').click()
+                        page.wait_for_selector('#clientsDrawer[open]')
+                        assert find('#clientsDrawer .sub-client-row').count()==3
+                        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), ('drawer', style, vw)
+                        assert page.evaluate("""() => {
+                            const d = document.getElementById('clientsDrawer');
+                            const r = d.getBoundingClientRect();
+                            return r.left >= -1 && r.right <= innerWidth + 1 && d.scrollWidth <= d.clientWidth + 1;
+                        }"""), ('drawer-bounds', style, vw)
+                        if is_mob:
+                            assert page.evaluate("""() => {
+                                const btns = [...document.querySelectorAll('#clientsDrawer .sub-client-act-btn, #clientsDrawer #clientsDrawerClose, #clientsDrawer .clients-drawer-foot button')];
+                                return btns.length >= 5 && btns.every(b => b.getBoundingClientRect().height >= 44);
+                            }"""), ('mobile-touch', style)
+                        find('#clientsDrawerClose').click()
+                        page.wait_for_selector('#clientsDrawer',state='hidden')
+
+                # 4. Block 1st device from drawer -> immediately returns 403; unblock -> immediately 200
+                page.set_viewport_size({'width':1280,'height':720})
+                find('[data-open-clients]').click()
+                page.wait_for_selector('#clientsDrawer[open]')
+                first_ip=find('#clientsDrawer .sub-client-row').first.locator('.sub-mono').inner_text().strip()
+                first_ua='Surge/5.8.0' if first_ip=='198.51.100.12' else ('ClashMeta/1.18.0' if first_ip=='198.51.100.11' else 'Shadowrocket/2.2.50')
+                find('#clientsDrawer [data-client-block]').first.click()
+                page.wait_for_selector('#clientsDrawer [data-client-unblock]')
+                assert '已拦截' in find('#clientsDrawer .sub-client-row').first.inner_text()
+                assert pull_sub(token,first_ip,first_ua)==403
+                find('#clientsDrawer [data-client-unblock]').first.click()
+                page.wait_for_function("() => !document.querySelector('#clientsDrawer [data-client-unblock]')")
+                assert pull_sub(token,first_ip,first_ua)==200
+
+                # 5. Clear records from drawer -> switch to block mode -> verify 3rd new device gets 403 while existing get 200
+                find('#clientsClearBtn').click()
+                page.wait_for_selector('#subConfirmAction')
+                find('#subConfirmAction').click()
+                page.wait_for_selector('#subConfirmAction',state='hidden')
+                assert '0 / 2 设备' in find('#subExportBox .sub-client-strip').inner_text()
+
+                find('#subExportBox [data-prof-edit]').click()
+                page.wait_for_selector('#subForm [data-seg-key="limitAction"][data-seg-val="block"]')
+                find('#subForm [data-seg-key="limitAction"][data-seg-val="block"]').click()
+                find('#subSaveBtn').click()
+                page.wait_for_selector('#subSaveBtn',state='hidden')
+                assert '已启用超限拦截' in find('#subExportBox .sub-client-strip').inner_text()
+
+                assert pull_sub(token,'198.51.100.31','Shadowrocket/2.2.50','shadowrocket')==200
+                assert pull_sub(token,'198.51.100.32','ClashMeta/1.18.0','clash')==200
+                assert pull_sub(token,'198.51.100.33','Surge/5.8.0','surge')==403
+                assert pull_sub(token,'198.51.100.31','Shadowrocket/2.2.50','shadowrocket')==200
+
+                page.reload()
+                page.wait_for_selector('#subExportBox .sub-client-strip')
+                assert '已拦 1 次' in find('#subExportBox .sub-client-strip').inner_text()
+
+                # 6. Rotate Token from drawer -> resets telemetry and revokes old token
+                find('[data-open-clients]').click()
+                page.wait_for_selector('#clientsDrawer[open]')
+                find('#clientsRotateBtn').click()
+                page.wait_for_selector('#subConfirmAction')
+                find('#subConfirmAction').click()
+                page.wait_for_selector('#subConfirmAction',state='hidden')
+                assert '0 / 2 设备' in find('#subExportBox .sub-client-strip').inner_text()
+                assert pull_sub(token,'198.51.100.31','Shadowrocket/2.2.50','shadowrocket')==403
+
+                assert not console_errors, console_errors
+                assert not page_errors, page_errors
+            finally:
+                context.close()
+                httpd.shutdown()
+                httpd.subs.close()
+                httpd.monitor.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         channel = os.environ.get('BROWSER_CHANNEL')
@@ -566,6 +738,8 @@ if __name__ == '__main__':
             print('empty installation, VPS, TCP, JMS & mobile reorder OK',flush=True)
             desktop_reorder_e2e(browser)
             print('desktop drag-and-drop & arrow reorder persistence OK',flush=True)
+            subs_clients_e2e(browser)
+            print('downstream device telemetry, block/unblock & 10-theme drawer OK',flush=True)
             for read_only in (False, True):
                 exercise(browser, read_only)
                 print('read-only touch' if read_only else 'desktop', 'OK')

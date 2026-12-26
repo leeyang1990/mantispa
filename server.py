@@ -144,6 +144,14 @@ class Handler(BaseHTTPRequestHandler):
             return 'http://' + host
         return f'http://127.0.0.1:{self.server.server_port}'
 
+    def trust_proxy(self):
+        return os.environ.get('MONITOR_TRUST_PROXY') == '1'
+
+    def client_ip(self):
+        return subscriptions.resolve_client_ip(
+            self.headers, self.client_address[0], trust_proxy=self.trust_proxy()
+        )
+
     def reply_sub(self, status, body, mime, filename=''):
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
@@ -173,9 +181,7 @@ class Handler(BaseHTTPRequestHandler):
             subs = self.get_subs()
             qs = parse_qs(parsed.query, keep_blank_values=False)
             client_param = (qs.get('client') or qs.get('target') or [''])[0]
-            peer = self.client_address[0]
-            if os.environ.get('MONITOR_TRUST_PROXY') == '1':
-                peer = self.headers.get('X-Real-IP', '') or peer
+            peer = self.client_ip()
             status, body, mime, filename = subs.export(
                 provided,
                 client_param=client_param,
@@ -261,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.gate.current(token):
                 return self.reply(401)
             sub_action = self.path[len('/gate/subs/'):]
-            if sub_action not in ('nodes', 'upstreams', 'profiles', 'settings', 'validate-template', 'export-url', 'rotate-token'):
+            if sub_action not in ('nodes', 'upstreams', 'profiles', 'clients', 'settings', 'validate-template', 'export-url', 'rotate-token'):
                 return self.reply(404)
             size = self.headers.get('Content-Length', '')
             if (self.headers.get_content_type() != 'application/json' or not size.isdigit()
@@ -294,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
                     ))
                 if sub_action == 'profiles':
                     return self.reply(200, subs.mutate_profile(body, vps_options=vps_opts))
+                if sub_action == 'clients':
+                    return self.reply(200, subs.mutate_clients(body, vps_options=vps_opts))
                 if sub_action == 'nodes':
                     return self.reply(200, subs.mutate_node(body, vps_options=vps_opts))
                 if sub_action == 'upstreams':

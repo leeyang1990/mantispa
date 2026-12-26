@@ -271,6 +271,25 @@
     </footer>
   </dialog>
 
+  <dialog id="clientsDrawer" class="code-drawer clients-drawer" aria-labelledby="clientsDrawerTitle">
+    <header class="drawer-head">
+      <div class="clients-drawer-title-wrap">
+        <div id="clientsDrawerTitle">下游设备</div>
+        <p id="clientsDrawerMeta" class="sub-muted"></p>
+      </div>
+      <div class="drawer-head-right">
+        <button type="button" id="clientsDrawerClose" class="sub-btn-text">关闭</button>
+      </div>
+    </header>
+    <div id="clientsDrawerBody" class="drawer-body clients-drawer-body"></div>
+    <footer class="drawer-foot clients-drawer-foot">
+      <button type="button" id="clientsClearBtn" class="sub-btn-text danger">清空记录</button>
+      <div class="sub-tpl-right">
+        <button type="button" id="clientsRotateBtn" class="sub-btn-ghost">轮换 Token</button>
+      </div>
+    </footer>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

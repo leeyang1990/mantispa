@@ -877,6 +877,306 @@ class HTTPIntegrationSecurityAndPerformanceTests(unittest.TestCase):
             finally:
                 self.httpd.home = None
 
+    def test_trusted_proxy_ip_resolution_and_spoof_rejection(self):
+        # 1. Direct untrusted mode ignores all spoofed forwarded headers
+        spoofed = {
+            'CF-Connecting-IP': '198.51.100.10',
+            'X-Forwarded-For': '203.0.113.20, 10.0.0.1',
+            'X-Real-IP': '192.0.2.30',
+        }
+        self.assertEqual(subs_mod.resolve_client_ip(spoofed, '127.0.0.1', trust_proxy=False), '127.0.0.1')
+
+        # 2. Trusted proxy mode follows strict precedence: CF-Connecting-IP > XFF first hop > X-Real-IP > socket
+        self.assertEqual(subs_mod.resolve_client_ip(spoofed, '127.0.0.1', trust_proxy=True), '198.51.100.10')
+        self.assertEqual(
+            subs_mod.resolve_client_ip({'CF-Connecting-IP': 'not-an-ip', 'X-Forwarded-For': '203.0.113.20, 10.0.0.1', 'X-Real-IP': '192.0.2.30'}, '127.0.0.1', trust_proxy=True),
+            '203.0.113.20',
+        )
+        self.assertEqual(
+            subs_mod.resolve_client_ip({'X-Forwarded-For': 'bad-hop, 203.0.113.20', 'X-Real-IP': '192.0.2.30'}, '127.0.0.1', trust_proxy=True),
+            '192.0.2.30',
+        )
+        self.assertEqual(
+            subs_mod.resolve_client_ip({'X-Real-IP': '[2001:db8::1]'}, '127.0.0.1', trust_proxy=True),
+            '2001:db8::1',
+        )
+        self.assertEqual(
+            subs_mod.resolve_client_ip({'CF-Connecting-IP': '::ffff:198.51.100.44'}, '127.0.0.1', trust_proxy=True),
+            '198.51.100.44',
+        )
+        self.assertEqual(subs_mod.resolve_client_ip({}, '127.0.0.1', trust_proxy=True), '127.0.0.1')
+
+        # 3. HTTP end-to-end: default server.py ignores spoofed headers; MONITOR_TRUST_PROXY=1 honors precedence
+        cookie = self.login()
+        self.req('POST', '/gate/subs/nodes', {
+            'action': 'add',
+            'node': {'name': 'N1', 'protocol': 'ss', 'server': 'a.example.com', 'port': 8388,
+                     'cipher': 'aes-256-gcm', 'password': PLACEHOLDER_SS_PW},
+        }, cookie=cookie)
+        st, raw_u, _ = self.req('POST', '/gate/subs/export-url', {'client': 'clash'}, cookie=cookie)
+        self.assertEqual(st, 200)
+        token = json.loads(raw_u)['url'].split('/sub/')[1].split('?')[0]
+
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '0'}):
+            st, _, _ = self.req('GET', f'/sub/{token}', headers={
+                'User-Agent': 'Shadowrocket/2.2.50',
+                'CF-Connecting-IP': '198.51.100.99',
+                'X-Forwarded-For': '203.0.113.99',
+                'X-Real-IP': '192.0.2.99',
+            })
+            self.assertEqual(st, 200)
+        ov = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        ips = [c['ip'] for c in ov['subscriptions'][0]['telemetry']['clients']]
+        self.assertEqual(ips, ['127.0.0.1'])
+
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            self.assertEqual(self.req('GET', f'/sub/{token}', headers={
+                'User-Agent': 'ClashMeta/1.18',
+                'CF-Connecting-IP': '198.51.100.10',
+                'X-Forwarded-For': '203.0.113.10',
+            })[0], 200)
+            self.assertEqual(self.req('GET', f'/sub/{token}', headers={
+                'User-Agent': 'Surge/5.8.0',
+                'X-Forwarded-For': '203.0.113.11, 10.0.0.2',
+            })[0], 200)
+            self.assertEqual(self.req('GET', f'/sub/{token}', headers={
+                'User-Agent': 'sing-box/1.11.4',
+                'X-Real-IP': '192.0.2.12',
+            })[0], 200)
+
+        ov = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        clients = {c['ip']: c for c in ov['subscriptions'][0]['telemetry']['clients']}
+        self.assertEqual(clients['198.51.100.10']['clientLabel'], 'Clash / Mihomo')
+        self.assertEqual(clients['203.0.113.11']['clientLabel'], 'Surge')
+        self.assertEqual(clients['192.0.2.12']['clientLabel'], 'Sing-box')
+
+        # 4. If nas_server.py exists in this workspace (release/), verify trusted MONITOR_PROXY peer resolves CF-Connecting-IP even without MONITOR_TRUST_PROXY=1
+        nas_path = Path(__file__).resolve().parent / 'nas_server.py'
+        if nas_path.exists():
+            import importlib
+            with patch.dict(os.environ, {'MONITOR_INGEST_URL': 'https://mantispa.example.com', 'MONITOR_PROXY': '127.0.0.1', 'MONITOR_TRUST_PROXY': '0'}):
+                nas_mod = importlib.import_module('nas_server')
+                nas_mod = importlib.reload(nas_mod)
+                nas_httpd = server.Server(('127.0.0.1', 0), nas_mod.SiteHandler)
+                nas_httpd.monitor = self.httpd.monitor
+                nas_httpd.gate = self.httpd.gate
+                nas_httpd.subs = self.httpd.subs
+                nas_thread = threading.Thread(target=nas_httpd.serve_forever, args=(0.05,), daemon=True)
+                nas_thread.start()
+                try:
+                    con = http.client.HTTPConnection('127.0.0.1', nas_httpd.server_port, timeout=5)
+                    con.request('GET', f'/sub/{token}?client=clash', headers={
+                        'Host': 'mantispa.example.com',
+                        'X-Forwarded-Proto': 'https',
+                        'CF-Connecting-IP': '198.51.100.77',
+                        'User-Agent': 'Shadowrocket/2.2.52',
+                    })
+                    res = con.getresponse()
+                    res.read()
+                    con.close()
+                    self.assertEqual(res.status, 200)
+                    ov_nas = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+                    nas_ips = [c['ip'] for c in ov_nas['subscriptions'][0]['telemetry']['clients']]
+                    self.assertIn('198.51.100.77', nas_ips)
+                finally:
+                    nas_httpd.shutdown()
+                    nas_httpd.server_close()
+
+    def test_ua_classification_xss_sanitization_lru_and_retention(self):
+        self.assertEqual(subs_mod.classify_client_ua('Shadowrocket/2.2.50')[0:2], ('shadowrocket', 'Shadowrocket'))
+        self.assertEqual(subs_mod.classify_client_ua('clash-verge/1.7.0')[0:2], ('clash', 'Clash / Mihomo'))
+        self.assertEqual(subs_mod.classify_client_ua('Surge/5.8.0')[0:2], ('surge', 'Surge'))
+        self.assertEqual(subs_mod.classify_client_ua('SFI/1.11.2')[0:2], ('singbox', 'Sing-box'))
+        self.assertEqual(subs_mod.classify_client_ua('Mozilla/5.0 Chrome/130.0')[0:2], ('other', 'Browser / Other'))
+
+        dirty = subs_mod.sanitize_ua_summary('<script>alert("xss")</script>\r\n' + 'A' * 120)
+        self.assertNotIn('<', dirty)
+        self.assertNotIn('>', dirty)
+        self.assertNotIn('\r', dirty)
+        self.assertNotIn('\n', dirty)
+        self.assertLessEqual(len(dirty), 80)
+
+        # Bounded LRU cap (50 devices) + 30-day retention (keeps manually blocked)
+        mgr = subs_mod.SubscriptionManager(state_dir=self.state / 'lru_state')
+        sub_id = mgr.overview()['subscriptions'][0]['id']
+        token = json.loads((self.state / 'lru_state' / 'subs_vault.json').read_bytes())['subscriptions'][0]['token']
+        try:
+            for i in range(60):
+                code, _, _, _ = mgr.export(token, user_agent='Shadowrocket/2.2', client_ip=f'198.51.100.{i + 1}')
+                self.assertEqual(code, 200)
+            ov = mgr.overview()
+            tel = ov['subscriptions'][0]['telemetry']
+            self.assertEqual(len(tel['clients']), subs_mod.MAX_TELEMETRY_DEVICES)
+            self.assertEqual(tel['totalPulls'], 60)
+
+            # Block one device and age two devices past 30 days: unblocked stale one pruned, blocked one preserved
+            blocked_key = tel['clients'][0]['deviceKey']
+            unblocked_key = tel['clients'][1]['deviceKey']
+            mgr.mutate_clients({'action': 'block', 'subId': sub_id, 'deviceKey': blocked_key})
+            old_ts = int(time.time()) - (31 * 86400)
+            with mgr._telemetry_lock:
+                devs = mgr._telemetry['subscriptions'][sub_id]['devices']
+                devs[blocked_key]['lastSeenAt'] = old_ts
+                devs[unblocked_key]['lastSeenAt'] = old_ts
+            ov2 = mgr.overview()
+            keys_after = {c['deviceKey'] for c in ov2['subscriptions'][0]['telemetry']['clients']}
+            self.assertIn(blocked_key, keys_after)
+            self.assertNotIn(unblocked_key, keys_after)
+        finally:
+            mgr.close()
+
+    def test_device_limit_warn_vs_block_manual_block_clear_rotate_and_persistence(self):
+        cookie = self.login()
+        self.req('POST', '/gate/subs/nodes', {
+            'action': 'add',
+            'node': {'name': 'Edge-SS', 'protocol': 'ss', 'server': 'edge.example.com', 'port': 8388,
+                     'cipher': 'aes-256-gcm', 'password': PLACEHOLDER_SS_PW},
+        }, cookie=cookie)
+        ov0 = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        sub1_id = ov0['subscriptions'][0]['id']
+
+        # Create a 2nd subscription to verify isolation during token rotation
+        st_p2, raw_p2, _ = self.req('POST', '/gate/subs/profiles', {
+            'action': 'add', 'name': '家庭备份', 'scope': 'all', 'maxDevices': 5, 'limitAction': 'warn',
+        }, cookie=cookie)
+        self.assertEqual(st_p2, 200)
+        sub2_id = json.loads(raw_p2)['changed']
+
+        vault_path = self.state / 'subs_vault.json'
+        vault_data = json.loads(vault_path.read_bytes())
+        tok_by_id = {s['id']: s['token'] for s in vault_data['subscriptions']}
+        tok1, tok2 = tok_by_id[sub1_id], tok_by_id[sub2_id]
+
+        # 1. Configure sub1: maxDevices=2, limitAction='warn' -> 3rd device still gets 200, overLimit=True
+        st, _, _ = self.req('POST', '/gate/subs/profiles', {
+            'action': 'edit', 'id': sub1_id, 'maxDevices': 2, 'limitAction': 'warn',
+        }, cookie=cookie)
+        self.assertEqual(st, 200)
+        vault_mtime_before = vault_path.stat().st_mtime_ns
+
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            for ip in ('198.51.100.10', '198.51.100.11', '198.51.100.12'):
+                st, body, hdrs = self.req('GET', f'/sub/{tok1}?client=clash', headers={
+                    'CF-Connecting-IP': ip, 'User-Agent': 'ClashMeta/1.18',
+                })
+                self.assertEqual(st, 200)
+                self.assertNotIn(b'198.51.100.', body)  # /sub/* never leaks downstream IP list
+            # Also pull sub2 once
+            self.assertEqual(self.req('GET', f'/sub/{tok2}?client=clash', headers={
+                'CF-Connecting-IP': '203.0.113.50', 'User-Agent': 'Surge/5.8',
+            })[0], 200)
+
+        # Verify subs_vault.json was NOT touched by /sub/<token> pulls!
+        self.assertEqual(vault_path.stat().st_mtime_ns, vault_mtime_before)
+
+        ov_warn = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        s1_warn = next(s for s in ov_warn['subscriptions'] if s['id'] == sub1_id)
+        self.assertEqual(s1_warn['telemetry']['active24h'], 3)
+        self.assertEqual(s1_warn['telemetry']['pulls24h'], 3)
+        self.assertTrue(s1_warn['telemetry']['overLimit'])
+
+        # 2. Clear sub1 & switch to limitAction='block' (maxDevices=2)
+        self.assertEqual(self.req('POST', '/gate/subs/clients', {'action': 'clear', 'subId': sub1_id}, cookie=cookie)[0], 200)
+        self.assertEqual(self.req('POST', '/gate/subs/profiles', {
+            'action': 'edit', 'id': sub1_id, 'maxDevices': 2, 'limitAction': 'block',
+        }, cookie=cookie)[0], 200)
+
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            # First 2 devices succeed
+            self.assertEqual(self.req('GET', f'/sub/{tok1}?client=shadowrocket', headers={
+                'CF-Connecting-IP': '198.51.100.21', 'User-Agent': 'Shadowrocket/2.2.50',
+            })[0], 200)
+            self.assertEqual(self.req('GET', f'/sub/{tok1}?client=clash', headers={
+                'CF-Connecting-IP': '198.51.100.22', 'User-Agent': 'ClashMeta/1.18',
+            })[0], 200)
+
+            # 3rd new device is BLOCKED with HTTP 403 + Cache-Control: no-store
+            st3, _, hdrs3 = self.req('GET', f'/sub/{tok1}?client=surge', headers={
+                'CF-Connecting-IP': '198.51.100.23', 'User-Agent': 'Surge/5.8.0',
+            })
+            self.assertEqual(st3, 403)
+            self.assertIn('no-store', hdrs3.get('Cache-Control', ''))
+
+            # Existing 24h allowed devices MUST continue pulling normally (200)!
+            self.assertEqual(self.req('GET', f'/sub/{tok1}?client=shadowrocket', headers={
+                'CF-Connecting-IP': '198.51.100.21', 'User-Agent': 'Shadowrocket/2.2.50',
+            })[0], 200)
+
+        ov_blk = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        s1_blk = next(s for s in ov_blk['subscriptions'] if s['id'] == sub1_id)
+        self.assertEqual(s1_blk['telemetry']['active24h'], 2)
+        self.assertEqual(s1_blk['telemetry']['limitBlocked24h'], 1)
+        by_ip = {c['ip']: c for c in s1_blk['telemetry']['clients']}
+        self.assertEqual(by_ip['198.51.100.23']['blockedReason'], 'limit_exceeded')
+        self.assertEqual(by_ip['198.51.100.23']['blockedCount'], 1)
+
+        # 3. Auth & CSRF guards on /gate/subs/clients
+        dev1_key = by_ip['198.51.100.21']['deviceKey']
+        self.assertEqual(self.req('POST', '/gate/subs/clients', {'action': 'block', 'subId': sub1_id, 'deviceKey': dev1_key})[0], 401)
+        self.assertEqual(self.req('POST', '/gate/subs/clients', {'action': 'block', 'subId': sub1_id, 'deviceKey': dev1_key},
+                                  cookie=cookie, headers={'Origin': 'https://evil.invalid'})[0], 403)
+
+        # 4. Manual block on device 1 immediately returns 403, persists 0600 sub_telemetry.json, AND frees slot for device 3!
+        st_mb, _, _ = self.req('POST', '/gate/subs/clients', {'action': 'block', 'subId': sub1_id, 'deviceKey': dev1_key}, cookie=cookie)
+        self.assertEqual(st_mb, 200)
+        tel_path = self.state / 'sub_telemetry.json'
+        self.assertTrue(tel_path.exists())
+        self.assertEqual(stat.S_IMODE(tel_path.stat().st_mode), 0o600)
+
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            st_d1, _, hdrs_d1 = self.req('GET', f'/sub/{tok1}?client=shadowrocket', headers={
+                'CF-Connecting-IP': '198.51.100.21', 'User-Agent': 'Shadowrocket/2.2.50',
+            })
+            self.assertEqual(st_d1, 403)
+            self.assertIn('no-store', hdrs_d1.get('Cache-Control', ''))
+            # Slot freed -> device 3 now succeeds!
+            self.assertEqual(self.req('GET', f'/sub/{tok1}?client=surge', headers={
+                'CF-Connecting-IP': '198.51.100.23', 'User-Agent': 'Surge/5.8.0',
+            })[0], 200)
+
+        # 5. Restart persistence: flush on close & reload SubscriptionManager from disk
+        self.httpd.subs.close()
+        reloaded = subs_mod.SubscriptionManager(state_dir=self.state)
+        self.httpd.subs = reloaded
+        ov_reloaded = reloaded.overview()
+        s1_rel = next(s for s in ov_reloaded['subscriptions'] if s['id'] == sub1_id)
+        rel_by_ip = {c['ip']: c for c in s1_rel['telemetry']['clients']}
+        self.assertTrue(rel_by_ip['198.51.100.21']['blocked'])
+        self.assertEqual(rel_by_ip['198.51.100.21']['blockedReason'], 'manual')
+        self.assertEqual(s1_rel['telemetry']['active24h'], 2)
+
+        # 6. Clear with keepBlocked=True keeps manually blocked device; unblock restores 200
+        self.assertEqual(self.req('POST', '/gate/subs/clients', {
+            'action': 'clear', 'subId': sub1_id, 'keepBlocked': True,
+        }, cookie=cookie)[0], 200)
+        ov_kb = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        s1_kb = next(s for s in ov_kb['subscriptions'] if s['id'] == sub1_id)
+        self.assertEqual([c['deviceKey'] for c in s1_kb['telemetry']['clients']], [dev1_key])
+        self.assertEqual(s1_kb['telemetry']['totalPulls'], 0)
+
+        self.assertEqual(self.req('POST', '/gate/subs/clients', {
+            'action': 'unblock', 'subId': sub1_id, 'deviceKey': dev1_key,
+        }, cookie=cookie)[0], 200)
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            self.assertEqual(self.req('GET', f'/sub/{tok1}?client=shadowrocket', headers={
+                'CF-Connecting-IP': '198.51.100.21', 'User-Agent': 'Shadowrocket/2.2.50',
+            })[0], 200)
+
+        # 7. Rotating sub1 token automatically resets sub1 telemetry & blocklist without affecting sub2!
+        self.assertEqual(self.req('POST', '/gate/subs/clients', {
+            'action': 'block', 'subId': sub1_id, 'deviceKey': dev1_key,
+        }, cookie=cookie)[0], 200)
+        self.assertEqual(self.req('POST', '/gate/subs/rotate-token', {
+            'confirm': True, 'subId': sub1_id,
+        }, cookie=cookie)[0], 200)
+        ov_rot = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        s1_rot = next(s for s in ov_rot['subscriptions'] if s['id'] == sub1_id)
+        s2_rot = next(s for s in ov_rot['subscriptions'] if s['id'] == sub2_id)
+        self.assertEqual(s1_rot['telemetry']['clients'], [])
+        self.assertEqual(s1_rot['telemetry']['totalPulls'], 0)
+        self.assertEqual(s2_rot['telemetry']['totalPulls'], 1)
+        self.assertEqual(len(s2_rot['telemetry']['clients']), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

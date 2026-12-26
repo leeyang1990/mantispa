@@ -2,6 +2,7 @@
 const $=s=>document.querySelector(s);
 const modal=$('#modal');
 const tplDrawer=$('#tplDrawer');
+const clientsDrawer=$('#clientsDrawer');
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icons={
   logout:'M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5 M9 12h12m-5-5 5 5-5 5',
@@ -557,6 +558,7 @@ function route(){
   if(!ro&&(v==='nodes'||v==='subs'||v==='settings'||!subsData))loadSubs();
   if(modal.open)modal.close();
   if(tplDrawer?.open)tplDrawer.close();
+  if(clientsDrawer?.open)clientsDrawer.close();
   window.scrollTo(0,0);
 }
 function removeService(c){
@@ -611,6 +613,7 @@ function login(message=''){
   syncThemeColor('glass');
   if(modal.open)modal.close();
   if(tplDrawer?.open)tplDrawer.close();
+  if(clientsDrawer?.open)clientsDrawer.close();
   data=null;
   $('#edit').hidden=true;
   $('#readOnlyNote').replaceChildren();
@@ -1053,12 +1056,13 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&data)poll
 /* ==========================================================================
    Subscription & Node Management UI
    ========================================================================== */
-let subsData=null,activeSubId=null,subBusy=false,tplTimer=null,toastTimer=null,tplDirty=false;
+let subsData=null,activeSubId=null,clientsSubId=null,subBusy=false,tplTimer=null,toastTimer=null,tplDirty=false;
 let subConfirmFn=null,dragNodeId=null;
 const SS_CIPHERS=['aes-256-gcm','aes-128-gcm','chacha20-ietf-poly1305','2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm','2022-blake3-chacha20-poly1305','aes-192-gcm','xchacha20-ietf-poly1305'];
 const POLICY_LABELS={inherit:'跟随全局',demote:'异常沉底',keep:'保持顺序',exclude:'异常排除'};
 const POLICY_SHORT={demote:'沉底',keep:'保持',exclude:'排除'};
 const PROTO_LABELS={vless:'VLESS',hysteria2:'Hysteria2',ss:'SS'};
+const FORMAT_LABELS={shadowrocket:'Shadowrocket',clash:'Clash / Mihomo',surge:'Surge',singbox:'Sing-box'};
 const CLIENT_META=[
   ['shadowrocket','Shadowrocket / V2Ray','Base64 URI'],
   ['clash','Clash / Mihomo','Mihomo YAML'],
@@ -1073,7 +1077,9 @@ function getProfiles(){
     id:'default',name:'我的VPS',enabled:true,tokenMask:subsData.tokenMask||'••••••••••••',
     tokenRotatedAt:subsData.tokenRotatedAt,scope:'all',nodeIds:[],upstreamIds:[],
     autoIncludeNew:true,orderMode:'global',customOrder:[],policy:subsData.policy||'demote',
-    useGlobalTemplate:true,template:'',preview:subsData.preview||[],stats:subsData.stats||{},
+    useGlobalTemplate:true,template:'',maxDevices:0,limitAction:'warn',
+    telemetry:{active24h:0,active7d:0,totalPulls:0,pulls24h:0,blockedDevices:0,limitBlocked24h:0,overLimit:false,lastPullAt:null,clients:[]},
+    preview:subsData.preview||[],stats:subsData.stats||{},
   }];
 }
 
@@ -1096,8 +1102,9 @@ function toast(msg){
 }
 
 function resetSubsUI(){
-  subsData=null;activeSubId=null;tplDirty=false;subConfirmFn=null;dragNodeId=null;
+  subsData=null;activeSubId=null;clientsSubId=null;tplDirty=false;subConfirmFn=null;dragNodeId=null;
   clearTimeout(tplTimer);
+  if(clientsDrawer?.open)clientsDrawer.close();
   if($('#subNodesList'))$('#subNodesList').replaceChildren();
   if($('#subUpstreamsList'))$('#subUpstreamsList').replaceChildren();
   if($('#subProfileBar'))$('#subProfileBar').replaceChildren();
@@ -1340,7 +1347,8 @@ function renderSubExport(){
 
   $('#subProfileBar').innerHTML=`<div class="sub-profile-list" role="tablist" aria-label="订阅配置切换">${profiles.map(p=>{
     const sel=p.id===cur.id;
-    const dot=p.enabled?'ok':'muted';
+    const pTel=p.telemetry||{};
+    const dot=!p.enabled?'muted':(pTel.overLimit||(pTel.limitBlocked24h||0)>0)?'warn':'ok';
     return `<button type="button" role="tab" class="sub-profile-chip${p.enabled?'':' off'}" data-prof-select="${esc(p.id)}" aria-selected="${sel?'true':'false'}">
       <span class="sub-dot ${dot}"></span><span>${esc(p.name)}</span><span class="chip-cnt">${p.stats?.totalCount??0}</span></button>`;
   }).join('')}</div>`;
@@ -1351,6 +1359,24 @@ function renderSubExport(){
   const orderText=cur.orderMode==='custom'?'独立排序':'全局排序';
   const polText=POLICY_SHORT[cur.policy]||'沉底';
   const tplText=cur.useGlobalTemplate?'全局模板':'专属模板';
+  const tel=cur.telemetry||{};
+  const active24h=tel.active24h??0;
+  const totalPulls=tel.totalPulls??0;
+  const maxDev=cur.maxDevices||0;
+  const limitAct=cur.limitAction==='block'?'block':'warn';
+  const overLimit=!!tel.overLimit;
+  const blockedDevs=tel.blockedDevices||0;
+  const limitBlocked24h=tel.limitBlocked24h||0;
+  const devMetric=maxDev>0?`<strong>${active24h} / ${maxDev}</strong> 设备`:`<strong>${active24h}</strong> 设备`;
+  const badges=[];
+  if(overLimit&&limitAct==='warn'){
+    badges.push('<span class="sub-client-badge warn"><span class="sub-dot warn"></span>超出上限 · 仅预警</span>');
+  }else if(maxDev>0&&limitAct==='block'){
+    badges.push(`<span class="sub-client-badge${limitBlocked24h>0?' bad':''}"><span class="sub-dot ${limitBlocked24h>0?'bad':'ok'}"></span>${limitBlocked24h>0?`已启用超限拦截 · 已拦 ${limitBlocked24h} 次`:'已启用超限拦截'}</span>`);
+  }
+  if(blockedDevs>0){
+    badges.push(`<span class="sub-client-badge bad"><span class="sub-dot bad"></span>已拦截 ${blockedDevs} 台</span>`);
+  }
 
   $('#subExportBox').innerHTML=`<div class="sub-block">
     <div class="sub-block-head">
@@ -1364,6 +1390,15 @@ function renderSubExport(){
       </div>
     </div>
     ${cur.enabled?'':'<div class="sub-callout">该订阅已停用，客户端拉取将返回 403；重新开启后立即恢复导出。</div>'}
+    <div class="sub-client-strip${overLimit?' is-warn':''}">
+      <div class="sub-client-metrics">
+        <span class="sub-client-stat">24h ${devMetric}</span>
+        <span class="sub-meta-sep" aria-hidden="true">·</span>
+        <span class="sub-client-stat">累计拉取 <strong>${totalPulls}</strong> 次</span>
+        ${badges.join('')}
+      </div>
+      <button type="button" class="sub-edit-btn sub-clients-trigger" data-open-clients="${esc(cur.id)}">下游设备 <span class="chev" aria-hidden="true">›</span></button>
+    </div>
     <div class="sub-export-list">${CLIENT_META.map(([key,title,desc])=>`<div class="sub-export-item">
       <div class="sub-export-label"><strong>${esc(title)}</strong><small>${esc(desc)}</small></div>
       <div class="sub-copybar">
@@ -1402,6 +1437,94 @@ function renderSubExport(){
   </div>`;
 
   syncTplDrawerContent();
+  if(clientsDrawer?.open)renderClientsDrawer();
+}
+
+function clientStatusHTML(c){
+  if(c.blocked)return '<span class="sub-status bad"><span class="sub-dot bad"></span>已拦截</span>';
+  if(c.blockedReason==='limit_exceeded')return '<span class="sub-status warn"><span class="sub-dot warn"></span>超限拦截</span>';
+  if(c.active24h)return '<span class="sub-status ok"><span class="sub-dot ok"></span>24h 活跃</span>';
+  return '<span class="sub-status"><span class="sub-dot muted"></span>历史设备</span>';
+}
+
+function renderClientsDrawer(){
+  if(!clientsDrawer||!subsData)return;
+  const profiles=getProfiles();
+  const profile=profiles.find(p=>p.id===clientsSubId)||activeProfile();
+  if(!profile){closeClientsDrawer();return;}
+  clientsSubId=profile.id;
+  const tel=profile.telemetry||{};
+  const clients=tel.clients||[];
+  const maxDev=profile.maxDevices||0;
+  const limitAct=profile.limitAction==='block'?'block':'warn';
+  const active24h=tel.active24h??0;
+  const active7d=tel.active7d??0;
+  const totalPulls=tel.totalPulls??0;
+  const pulls24h=tel.pulls24h??0;
+  const blockedDevs=tel.blockedDevices??0;
+  const limitBlocked24h=tel.limitBlocked24h??0;
+
+  $('#clientsDrawerTitle').textContent=`下游设备 · ${profile.name}`;
+  $('#clientsDrawerMeta').textContent=(maxDev>0?`24h 上限 ${maxDev} 台`:'不限设备数')+` · ${limitAct==='block'?'自动拦截 (Block)':'仅预警'}`;
+
+  const kpiHtml=`<div class="clients-kpi-grid">
+    <div class="clients-kpi"><span>24h 活跃设备</span><strong class="${tel.overLimit?'warn-txt':''}">${active24h}${maxDev>0?` / ${maxDev}`:''}</strong></div>
+    <div class="clients-kpi"><span>7d 活跃设备</span><strong>${active7d}</strong></div>
+    <div class="clients-kpi"><span>累计拉取</span><strong>${totalPulls}</strong><small>24h ${pulls24h} 次</small></div>
+    <div class="clients-kpi"><span>拦截状态</span><strong class="${blockedDevs||limitBlocked24h?'bad-txt':''}">${blockedDevs} 台</strong><small>24h 超限拦 ${limitBlocked24h} 次</small></div>
+  </div>`;
+
+  const listHtml=clients.length?`<div class="clients-list">${clients.map(c=>`<div class="sub-client-row${c.blocked?' is-blocked':''}">
+    <div class="sub-client-main">
+      <div class="sub-client-head">
+        <strong class="sub-client-label">${esc(c.clientLabel)}</strong>
+        <span class="sub-proto-sub">${esc(FORMAT_LABELS[c.format]||c.format)}</span>
+        ${clientStatusHTML(c)}
+      </div>
+      <div class="sub-client-meta">
+        <span class="sub-mono">${esc(c.ip)}</span>
+        <span class="sub-meta-sep" aria-hidden="true">·</span>
+        <span>拉取 ${c.pullCount} 次</span>
+        ${c.blockedCount?`<span class="sub-meta-sep" aria-hidden="true">·</span><span class="warn-txt">被拦 ${c.blockedCount} 次</span>`:''}
+        <span class="sub-meta-sep" aria-hidden="true">·</span>
+        <span>最近 ${stamp(c.lastSeenAt)}</span>
+      </div>
+      <div class="sub-client-ua" title="${esc(c.uaSummary)}">${esc(c.uaSummary)}</div>
+    </div>
+    <div class="sub-client-ops">
+      ${c.blocked
+        ?`<button type="button" class="sub-btn-ghost sub-client-act-btn" data-client-unblock="${esc(c.deviceKey)}" data-sub-id="${esc(profile.id)}">解除拦截</button>`
+        :`<button type="button" class="sub-btn-ghost sub-client-act-btn danger" data-client-block="${esc(c.deviceKey)}" data-sub-id="${esc(profile.id)}">拦截</button>`}
+    </div>
+  </div>`).join('')}</div>`:`<div class="sub-empty">
+    <strong>暂无下游拉取记录</strong>
+    <p>客户端通过当前订阅链接拉取后，将在此实时记录来源 IP、客户端类型与拉取频次。</p>
+  </div>`;
+
+  $('#clientsDrawerBody').innerHTML=kpiHtml+listHtml;
+}
+
+function openClientsDrawer(subId){
+  if(!subsData||!clientsDrawer)return;
+  clientsSubId=subId||activeProfile()?.id||null;
+  renderClientsDrawer();
+  if(!clientsDrawer.open)clientsDrawer.showModal();
+  const body=$('#clientsDrawerBody');
+  if(body)body.scrollTop=0;
+}
+
+function closeClientsDrawer(){
+  if(clientsDrawer?.open)clientsDrawer.close();
+}
+
+function promptRotateToken(subId){
+  const cur=getProfiles().find(x=>x.id===subId)||activeProfile();
+  const sid=subId||cur?.id;
+  const sname=cur?.name||'当前订阅';
+  openSubConfirm('刷新订阅 Token',`刷新后立即为「${esc(sname)}」生成新的高熵随机 Token，<strong>该订阅旧链接将立刻失效</strong>并自动重置下游设备统计与拦截记录（不影响其他订阅）。确认继续？`,'确认刷新 Token',async()=>{
+    subsData=await subApi('rotate-token',{confirm:true,subId:sid==='default'?undefined:sid});
+    renderSubs();toast(`「${sname}」Token 已刷新，旧链接已吊销`);
+  });
 }
 
 function syncTplDrawerContent(){
@@ -1457,6 +1580,8 @@ function openProfileModal(profile=null){
   const orderMode=profile?.orderMode||'global';
   const tplMode=profile&&!profile.useGlobalTemplate?'custom':'global';
   const pol=profile?.policy||'demote';
+  const maxDevices=profile?.maxDevices??0;
+  const limitAction=profile?.limitAction==='block'?'block':'warn';
   const selNodes=new Set(profile?.nodeIds||[]);
   const selUps=new Set(profile?.upstreamIds||[]);
   const allNodes=subsData?.nodes||[];
@@ -1490,6 +1615,22 @@ function openProfileModal(profile=null){
         </select></label>
       </div>
       <label class="sub-check"><input type="checkbox" name="enabled" ${profile?.enabled!==false?'checked':''}>启用该订阅（停用后对应导出链接立即返回 403）</label>
+
+      <input type="hidden" name="limitAction" value="${limitAction}">
+      <div class="sub-limit-box">
+        <span class="sub-sec-title">下游设备限制与拦截</span>
+        <div class="sub-grid">
+          <label>设备数上限（24h）<input name="maxDevices" type="number" min="0" max="1000" value="${esc(maxDevices)}" placeholder="0 表示不限制"></label>
+          <div>
+            <span class="sub-sec-sub first">超限策略</span>
+            <div class="sub-modal-seg" role="group" aria-label="超限策略">
+              <button type="button" data-seg-key="limitAction" data-seg-val="warn" aria-pressed="${limitAction==='warn'}">仅预警</button>
+              <button type="button" data-seg-key="limitAction" data-seg-val="block" aria-pressed="${limitAction==='block'}">自动拦截 (Block)</button>
+            </div>
+          </div>
+        </div>
+        <span class="sub-field-note">填 0 表示不限制；开启自动拦截后，24 小时内已放行的活跃设备正常拉取，超出上限的新设备返回 HTTP 403。</span>
+      </div>
 
       <input type="hidden" name="scope" value="${scope}">
       <div>
@@ -1797,9 +1938,9 @@ function openUpstreamModal(up=null){
   </form>`);
 }
 
-function openSubConfirm(title,message,dangerLabel,fn){
+function openSubConfirm(title,message,dangerLabel,fn,extraHtml=''){
   subConfirmFn=fn;
-  openDialog('remove',title,`<p>${message}</p><p id="notice" role="alert" hidden></p>
+  openDialog('remove',title,`<p>${message}</p>${extraHtml}<p id="notice" role="alert" hidden></p>
     <div class="actions"><button type="button" data-cancel>取消</button><button type="button" id="subConfirmAction" class="danger">${esc(dangerLabel)}</button></div>`);
 }
 
@@ -1877,6 +2018,8 @@ async function submitSubForm(e){
         customOrder,
         useGlobalTemplate,
         template:useGlobalTemplate?'':(fd.get('template')||''),
+        maxDevices:Math.max(0,Number(fd.get('maxDevices')||0)),
+        limitAction:fd.get('limitAction')||'warn',
       };
       if(mode==='edit-profile')payload.id=f.dataset.editId;
       subsData=await subApi('profiles',payload);
@@ -1961,6 +2104,48 @@ $('#subOpenTplDrawer').onclick=openTplDrawer;
 $('#settingsOpenTpl').onclick=openTplDrawer;
 $('#tplDrawerClose').onclick=closeTplDrawer;
 tplDrawer.onclick=e=>{if(e.target===tplDrawer)closeTplDrawer();};
+$('#clientsDrawerClose').onclick=closeClientsDrawer;
+clientsDrawer.onclick=e=>{if(e.target===clientsDrawer)closeClientsDrawer();};
+$('#clientsDrawerBody').onclick=async e=>{
+  const b=e.target.closest('button');
+  if(!b||subBusy)return;
+  const subId=b.dataset.subId||clientsSubId;
+  if(b.dataset.clientBlock||b.dataset.clientUnblock){
+    const action=b.dataset.clientBlock?'block':'unblock';
+    const deviceKey=b.dataset.clientBlock||b.dataset.clientUnblock;
+    subBusy=true;
+    b.disabled=true;
+    try{
+      subsData=await subApi('clients',{action,subId:subId==='default'?undefined:subId,deviceKey});
+      renderSubs();
+      toast(action==='block'?'已拦截该下游设备（拉取将返回 403）':'已解除该下游设备拦截');
+    }catch(err){toast(err.message);}
+    finally{subBusy=false;}
+  }
+};
+$('#clientsClearBtn').onclick=()=>{
+  const cur=getProfiles().find(x=>x.id===clientsSubId)||activeProfile();
+  if(!cur)return;
+  const sid=cur.id;
+  const sname=cur.name;
+  closeClientsDrawer();
+  openSubConfirm(
+    '清空下游设备记录',
+    `确认清空「${esc(sname)}」的下游设备统计与拉取记录？`,
+    '确认清空',
+    async()=>{
+      const keepBlocked=!!$('#subClearKeepBlocked')?.checked;
+      subsData=await subApi('clients',{action:'clear',subId:sid==='default'?undefined:sid,keepBlocked});
+      renderSubs();toast(keepBlocked?'已清空拉取记录（保留手动拦截名单）':'已清空全部下游设备记录');
+    },
+    '<label class="sub-confirm-check"><input type="checkbox" id="subClearKeepBlocked">保留手动拦截黑名单</label>'
+  );
+};
+$('#clientsRotateBtn').onclick=()=>{
+  const sid=clientsSubId||activeProfile()?.id;
+  closeClientsDrawer();
+  promptRotateToken(sid);
+};
 $('#subSyncAll').onclick=async()=>{
   if(subBusy)return;
   const btn=$('#subSyncAll');btn.disabled=true;btn.textContent='同步中…';subBusy=true;
@@ -2092,6 +2277,7 @@ $('#subExportBox').onclick=async e=>{
   const b=e.target.closest('button');
   if(!b)return;
   if(b.dataset.copySub)copyExportUrl(b.dataset.copySub,b.dataset.subId);
+  else if(b.dataset.openClients)openClientsDrawer(b.dataset.openClients);
   else if(b.hasAttribute('data-open-tpl'))openTplDrawer();
   else if(b.dataset.profEdit){
     const p=getProfiles().find(x=>x.id===b.dataset.profEdit);
@@ -2105,13 +2291,7 @@ $('#subExportBox').onclick=async e=>{
     }catch(err){toast(err.message);}
     finally{subBusy=false;}
   }else if(b.id==='subRotateToken'){
-    const cur=activeProfile();
-    const sid=b.dataset.subId||cur?.id;
-    const sname=cur?.name||'当前订阅';
-    openSubConfirm('刷新订阅 Token',`刷新后立即为「${esc(sname)}」生成新的高熵随机 Token，<strong>该订阅旧链接将立刻失效</strong>（不影响其他订阅）。确认继续？`,'确认刷新 Token',async()=>{
-      subsData=await subApi('rotate-token',{confirm:true,subId:sid==='default'?undefined:sid});
-      renderSubs();toast(`「${sname}」Token 已刷新，旧链接已吊销`);
-    });
+    promptRotateToken(b.dataset.subId);
   }
 };
 
