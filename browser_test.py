@@ -74,6 +74,14 @@ def exercise(browser, read_only):
                 route.fulfill(status=200 if session else 401, json=view if session else {})
         elif path == '/gate/sources' and session and not read_only:
             route.fulfill(json={'sources':[],'invalid':0})
+        elif path == '/gate/auth/meta':
+            route.fulfill(json={'passkeyEnabled':False,'passwordEnabled':True,'totpEnabled':False})
+        elif path == '/gate/auth' and session and not read_only:
+            route.fulfill(json={
+                'passkeys':[],
+                'totp':{'enabled':False,'enabledAt':None,'recoveryRemaining':0},
+                'policy':{'passwordDisabled':False,'canDisablePassword':False},
+            })
         elif path == '/gate/subs' and session and not read_only:
             stats = {'totalCount':0,'customCount':0,'upstreamCount':0,'demotedCount':0,'excludedCount':0,'surgeSkippedCount':0,'fallbackActive':False,'fallbackReason':'','compiledAt':1000000000,'compileMs':0.1}
             route.fulfill(json={
@@ -729,6 +737,179 @@ def subs_clients_e2e(browser):
                 httpd.monitor.close()
 
 
+def auth_ui_e2e(browser):
+    """End-to-end Passkey (real Chromium CDP virtual authenticator) + TOTP offline SVG QR + 10-theme 3-viewport check."""
+    import http.client, json, secrets, tempfile, threading, time
+    from unittest.mock import patch
+    import access, auth, monitor, server, sources, subscriptions as subs_mod
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        private, state = root / 'private', root / 'state'
+        private.mkdir(mode=0o700)
+        state.mkdir(mode=0o700)
+        password = secrets.token_urlsafe(24)
+        (private / 'password').write_text(password)
+        (private / 'password').chmod(0o600)
+        with patch.object(sources, 'CONFIG', private), patch.object(access, 'CONFIG', private), \
+                patch.object(monitor, 'STATE', state), patch.object(sources, 'STATE', state), \
+                server.Server(('127.0.0.1', 0), server.Handler) as httpd:
+            httpd.monitor = monitor.Monitor('test')
+            httpd.gate = access.Access()
+            httpd.subs = subs_mod.SubscriptionManager(state_dir=state)
+            httpd.auth = auth.AuthManager(state_dir=state)
+            threading.Thread(target=httpd.serve_forever, args=(0.05,), daemon=True).start()
+            # Use localhost so Chromium treats origin as a Secure Context for real WebAuthn!
+            base = f'http://localhost:{httpd.server_port}'
+            context = browser.new_context(viewport={'width': 1280, 'height': 720}, service_workers='block')
+            page = context.new_page()
+            page.set_default_timeout(6000)
+            console_errors = []
+            page_errors = []
+            external_reqs = []
+            page.on('console', lambda msg: console_errors.append(msg.text)
+                    if msg.type == 'error' and 'status of 401' not in msg.text else None)
+            page.on('pageerror', lambda err: page_errors.append(str(err)))
+            page.on('request', lambda req: external_reqs.append(req.url)
+                    if not req.url.startswith(base) and not req.url.startswith('data:') else None)
+
+            # Attach real W3C WebAuthn Virtual Authenticator via Chromium CDP (if supported)
+            cdp = None
+            try:
+                cdp = context.new_cdp_session(page)
+                cdp.send('WebAuthn.enable')
+                cdp.send('WebAuthn.addVirtualAuthenticator', {
+                    'options': {
+                        'protocol': 'ctap2',
+                        'transport': 'internal',
+                        'hasResidentKey': True,
+                        'hasUserVerification': True,
+                        'isUserVerified': True,
+                        'automaticPresenceSimulation': True,
+                    }
+                })
+            except Exception:
+                cdp = None
+
+            find = page.locator
+            try:
+                # 1. Default login page: Passkey box hidden, TOTP form hidden
+                page.goto(base + '/#settings')
+                page.wait_for_selector('#password')
+                assert not find('#loginPasskeyBox').is_visible()
+                assert not find('#totpForm').is_visible()
+                page.fill('#password', password)
+                page.press('#password', 'Enter')
+                page.wait_for_selector('#authSecurityCard')
+                assert '安全与凭据认证' in find('#authSecurityCard').inner_text()
+
+                # 2. Register real Passkey via Chromium Virtual Authenticator -> logout -> passwordless login!
+                if cdp is not None:
+                    find('#authAddPasskey').click()
+                    page.wait_for_selector('#authForm input[name="name"]')
+                    page.fill('#authForm input[name="name"]', 'Bitwarden E2E')
+                    find('#authSaveBtn').click()
+                    page.wait_for_selector('#authSecurityBody .auth-pk-row')
+                    pk_text = find('#authSecurityBody .auth-pk-row').inner_text()
+                    assert 'Bitwarden E2E' in pk_text and 'ES256' in pk_text
+
+                    # Logout -> Passkey login button visible -> click -> passwordless login!
+                    find('#logout').click()
+                    page.wait_for_selector('#passkeyLoginBtn')
+                    assert find('#passkeyLoginBtn').is_visible()
+                    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                    find('#passkeyLoginBtn').click()
+                    page.wait_for_selector('#dashboard:not([hidden])')
+
+                    # Switch to Settings -> enable Passkey-only mode -> logout -> password hidden -> Passkey login!
+                    page.goto(base + '/#settings')
+                    page.wait_for_selector('#authPasswordPolicy [data-pw-disabled="true"]')
+                    find('#authPasswordPolicy [data-pw-disabled="true"]').click()
+                    page.wait_for_selector('#subConfirmAction')
+                    find('#subConfirmAction').click()
+                    page.wait_for_selector('#subConfirmAction', state='hidden')
+                    assert find('#authPasswordPolicy [data-pw-disabled="true"]').get_attribute('aria-checked') == 'true'
+
+                    find('#logout').click()
+                    page.wait_for_selector('#passkeyLoginBtn.is-primary')
+                    assert not find('#loginPasswordGroup').is_visible()
+                    assert find('#loginPasskeyOnlyNote').is_visible()
+                    find('#passkeyLoginBtn').click()
+                    page.wait_for_selector('#dashboard:not([hidden])')
+
+                    # Re-enable password login for TOTP flow test
+                    page.goto(base + '/#settings')
+                    page.wait_for_selector('#authPasswordPolicy [data-pw-disabled="false"]')
+                    find('#authPasswordPolicy [data-pw-disabled="false"]').click()
+                    page.wait_for_function("() => document.querySelector('#authPasswordPolicy [data-pw-disabled=\"false\"]')?.getAttribute('aria-checked') === 'true'")
+
+                # 3. Enable TOTP: verify pure-local offline SVG QR code, zero external requests, confirm & capture recovery codes
+                find('#authEnableTotp').click()
+                page.wait_for_selector('#authForm svg.auth-qr-svg')
+                assert find('#authForm svg.auth-qr-svg path').count() == 1
+                assert not external_reqs, f'Unexpected external requests during QR render: {external_reqs}'
+                secret = find('#authCopyTotpSecret').get_attribute('data-copy-val')
+                assert secret and len(secret) >= 26
+                code_now = auth.totp_code(secret, int(time.time()) // 30)
+                page.fill('#authForm input[name="code"]', code_now)
+                find('#authSaveBtn').click()
+                page.wait_for_selector('.auth-recovery-grid code')
+                recovery_codes = find('.auth-recovery-grid code').all_inner_texts()
+                assert len(recovery_codes) == 8
+                find('[data-done]').click()
+                page.wait_for_selector('#authDisableTotp')
+
+                # 4. 10-theme x 3-viewport layout, zero horizontal overflow & mobile >= 44px touch targets
+                for vw, vh, is_mob in [(1280, 720, False), (820, 1180, False), (390, 844, True)]:
+                    page.set_viewport_size({'width': vw, 'height': vh})
+                    for style in LOOKS:
+                        page.evaluate("(s) => { localStorage.setItem('monitor-look', s); setTheme(s); }", style)
+                        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), ('auth-settings', style, vw)
+                        assert page.evaluate("""() => {
+                            const r = document.getElementById('authSecurityCard').getBoundingClientRect();
+                            return r.left >= -1 && r.right <= innerWidth + 1;
+                        }"""), ('auth-card-bounds', style, vw)
+                        if is_mob:
+                            assert page.evaluate("""() => {
+                                const btns = [...document.querySelectorAll('#authSecurityCard button')].filter(b => b.offsetParent);
+                                return btns.length >= 4 && btns.every(b => b.getBoundingClientRect().height >= 44);
+                            }"""), ('auth-mobile-touch', style)
+
+                # 5. Logout -> password login triggers TOTP 2FA screen -> login with one-time recovery code!
+                page.set_viewport_size({'width': 390, 'height': 844})
+                find('#logout').click()
+                page.wait_for_selector('#password')
+                page.fill('#password', password)
+                page.press('#password', 'Enter')
+                page.wait_for_selector('#totpForm:not([hidden])')
+                assert find('#totpCode').get_attribute('autocomplete') == 'one-time-code'
+                assert find('#totpCode').get_attribute('inputmode') == 'numeric'
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                find('#totpToggleMode').click()
+                page.fill('#totpCode', recovery_codes[0])
+                find('#totpSubmit').click()
+                page.wait_for_selector('#dashboard:not([hidden])')
+
+                # 6. Disable TOTP from Settings using password
+                page.goto(base + '/#settings')
+                page.wait_for_selector('#authDisableTotp')
+                assert '7 / 8' in find('#authSecurityBody').inner_text()
+                find('#authDisableTotp').click()
+                page.wait_for_selector('#authForm input[name="password"]')
+                page.fill('#authForm input[name="password"]', password)
+                find('#authSaveBtn').click()
+                page.wait_for_selector('#authEnableTotp')
+
+                assert not external_reqs, external_reqs
+                assert not console_errors, console_errors
+                assert not page_errors, page_errors
+            finally:
+                context.close()
+                httpd.shutdown()
+                httpd.subs.close()
+                httpd.monitor.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         channel = os.environ.get('BROWSER_CHANNEL')
@@ -740,6 +921,8 @@ if __name__ == '__main__':
             print('desktop drag-and-drop & arrow reorder persistence OK',flush=True)
             subs_clients_e2e(browser)
             print('downstream device telemetry, block/unblock & 10-theme drawer OK',flush=True)
+            auth_ui_e2e(browser)
+            print('Passkey virtual authenticator, TOTP offline SVG QR & 10-theme 3-viewport auth UI OK',flush=True)
             for read_only in (False, True):
                 exercise(browser, read_only)
                 print('read-only touch' if read_only else 'desktop', 'OK')

@@ -26,9 +26,33 @@
         <h1>Mantispa</h1>
         <p class="login-sub">VPS 遥测监控与多端订阅控制台</p>
         <p id="lan-note" hidden>仅限可信家庭网络。此连接使用 HTTP，密码和会话未经加密。</p>
-        <input type="password" id="password" autocomplete="current-password" required maxlength="128" placeholder="输入访问密码" aria-label="密码">
-        <button type="submit">进入控制台</button>
+        <div id="loginPasswordGroup">
+          <input type="password" id="password" autocomplete="current-password" required maxlength="128" placeholder="输入访问密码" aria-label="密码">
+          <button type="submit" id="loginSubmit">进入控制台</button>
+        </div>
+        <div id="loginPasskeyBox" class="login-passkey-box" hidden>
+          <div id="loginPasskeyDivider" class="login-divider"><span>或</span></div>
+          <button type="button" id="passkeyLoginBtn" class="login-passkey-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="9" r="3.8"/><path d="M12.5 11.8 20 19.3M17.2 16.5l2.3-2.3M14.8 18.9l1.9-1.9M3 20a6.2 6.2 0 0 1 8.5-5.6"/></svg>
+            <span>使用通行密钥登录 (Bitwarden / Passkey)</span>
+          </button>
+          <p id="loginPasskeyOnlyNote" class="login-hint" hidden>已启用仅通行密钥登录，密码登录入口已关闭</p>
+        </div>
         <p id="error" role="alert" hidden></p>
+      </form>
+      <form id="totpForm" class="login-totp-form" hidden>
+        <div class="login-mark" aria-hidden="true">
+          <img class="logo" src="/icon-192.png" alt="" width="56" height="56">
+        </div>
+        <h1>二步验证</h1>
+        <p id="totpPrompt" class="login-sub">请输入验证器中的 6 位动态码</p>
+        <input type="text" id="totpCode" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required maxlength="16" placeholder="输入 6 位动态码" aria-label="6 位动态码或恢复码">
+        <button type="submit" id="totpSubmit">验证并登录</button>
+        <div class="login-totp-links">
+          <button type="button" id="totpToggleMode" class="login-link-btn">改用一次性恢复码</button>
+          <button type="button" id="totpBackBtn" class="login-link-btn">返回重新登录</button>
+        </div>
+        <p id="totpError" role="alert" hidden></p>
       </form>
     </div>
 
@@ -193,6 +217,17 @@
               <div id="subSettingsSummary" class="sub-telemetry"></div>
             </section>
           </div>
+
+          <section class="group auth-security-group" id="authSecurityCard" hidden>
+            <div class="line manage-top auth-head">
+              <div class="manage-head-title">
+                <h2>安全与凭据认证</h2>
+                <span class="surface-meta">Passkey 免密通行密钥 · RFC 6238 验证器 2FA</span>
+              </div>
+              <div id="authSummaryBadges" class="auth-summary-badges"></div>
+            </div>
+            <div id="authSecurityBody" class="auth-security-grid"></div>
+          </section>
 
           <section class="group theme-gallery-group">
             <div class="theme-gallery-head">

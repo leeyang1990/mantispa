@@ -1127,7 +1127,7 @@ html:not([data-theme]),html:not([data-theme]) body{
 }
 html:not([data-theme]) main{padding:0;max-width:none;min-height:100dvh;display:grid;place-items:center}
 .login-stage{width:100%;min-height:100dvh;display:grid;place-items:center;padding:calc(24px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
-#login{
+#login,#totpForm{
  width:min(100%,400px);margin:0;padding:42px 36px 36px;text-align:center;
  border-radius:26px;
  background:rgba(255,255,255,.74);
@@ -1136,24 +1136,46 @@ html:not([data-theme]) main{padding:0;max-width:none;min-height:100dvh;display:g
  box-shadow:0 2px 4px rgba(15,23,42,.04),0 24px 60px -16px rgba(15,23,42,.12),inset 0 1px 0 rgba(255,255,255,.95);
 }
 .login-mark{display:grid;place-items:center;margin-bottom:16px}
-#login .logo{width:56px;height:56px;border-radius:15px;object-fit:cover;box-shadow:0 10px 24px -6px rgba(14,18,27,.36)}
-#login h1{font-size:23px;font-weight:680;letter-spacing:-.03em;margin:0 0 6px;color:#111318}
+#login .logo,#totpForm .logo{width:56px;height:56px;border-radius:15px;object-fit:cover;box-shadow:0 10px 24px -6px rgba(14,18,27,.36)}
+#login h1,#totpForm h1{font-size:23px;font-weight:680;letter-spacing:-.03em;margin:0 0 6px;color:#111318}
 .login-sub{font-size:13px;color:#5f6778;margin:0 0 26px;letter-spacing:.01em}
-#login input{
- height:46px;padding:0 15px;border-radius:12px;font-size:15px;
+#login input,#totpForm input{
+ display:block;width:100%;height:46px;padding:0 15px;border-radius:12px;font-size:15px;
  background:rgba(255,255,255,.68);border:1px solid rgba(15,23,42,.12);color:#111318;
  box-shadow:inset 0 1px 2px rgba(15,23,42,.04);
  transition:border-color .16s ease,background .16s ease,box-shadow .16s ease;
 }
-#login input:focus{outline:none;background:#fff;border-color:#12141a;box-shadow:0 0 0 4px rgba(18,20,26,.08)}
-#login button{
- margin-top:14px;height:46px;border-radius:12px;font-size:15px;font-weight:600;letter-spacing:.01em;
- background:#12141a;border-color:#12141a;color:#fff;
+#totpForm input{text-align:center;font-family:Menlo,Consolas,"Liberation Mono",monospace;letter-spacing:.14em;font-size:17px}
+#login input:focus,#totpForm input:focus{outline:none;background:#fff;border-color:#12141a;box-shadow:0 0 0 4px rgba(18,20,26,.08)}
+#loginSubmit,#totpSubmit{
+ display:block;width:100%;margin-top:14px;height:46px;border-radius:12px;font-size:15px;font-weight:600;letter-spacing:.01em;
+ background:#12141a;border:1px solid #12141a;color:#fff;
  box-shadow:0 8px 20px -8px rgba(18,20,26,.45);
  transition:background .15s ease,transform .1s ease,box-shadow .15s ease;
 }
-#login button:hover{background:#232630;box-shadow:0 10px 24px -8px rgba(18,20,26,.55)}
-#login button:active{transform:scale(.988)}
+#loginSubmit:hover,#totpSubmit:hover{background:#232630;box-shadow:0 10px 24px -8px rgba(18,20,26,.55)}
+#loginSubmit:active,#totpSubmit:active{transform:scale(.988)}
+.login-passkey-box{margin-top:14px}
+.login-divider{display:flex;align-items:center;gap:12px;margin:14px 0;font-size:12px;color:#6e7688}
+.login-divider::before,.login-divider::after{content:"";flex:1;height:1px;background:rgba(15,23,42,.11)}
+#login .login-passkey-btn{
+ display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:0;min-height:46px;height:auto;padding:10px 14px;
+ border-radius:12px;font-size:14px;font-weight:580;line-height:1.3;
+ background:rgba(255,255,255,.78);border:1px solid rgba(15,23,42,.15);color:#111318;box-shadow:0 1px 2px rgba(15,23,42,.04);
+ transition:background .15s ease,border-color .15s ease,transform .1s ease,box-shadow .15s ease;
+}
+#login .login-passkey-btn svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#login .login-passkey-btn:hover{background:#fff;border-color:rgba(15,23,42,.32);box-shadow:0 4px 12px -4px rgba(15,23,42,.12)}
+#login .login-passkey-btn.is-primary{background:#12141a;border-color:#12141a;color:#fff;box-shadow:0 8px 20px -8px rgba(18,20,26,.45)}
+#login .login-passkey-btn.is-primary:hover{background:#232630;box-shadow:0 10px 24px -8px rgba(18,20,26,.55)}
+.login-hint{margin-top:12px;font-size:12px;color:#5f6778;line-height:1.5}
+.login-totp-links{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;flex-wrap:wrap}
+#totpForm .login-link-btn{
+ display:inline-flex;align-items:center;justify-content:center;width:auto;min-height:36px;height:auto;margin:0;padding:4px 6px;
+ border:0;background:transparent;box-shadow:none;color:#4f576a;font-size:12.5px;font-weight:540;border-radius:8px;
+}
+#totpForm .login-link-btn:hover{color:#111318;background:rgba(15,23,42,.06)}
+#totpError{color:var(--red);margin-top:10px;font-size:13px}
 
 /* ==========================================================================
    2. UNIFIED 4-VIEW CONSOLE SHELL (Desktop Wide + Mobile Floating Dock)
@@ -1479,13 +1501,48 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 .sub-modal header{padding:18px 22px 12px;border-bottom:1px solid var(--hairline)}
 .sub-modal #close{color:var(--muted);font-weight:500}
 .sub-modal #close:hover{color:var(--ink)}
-.sub-modal #detail,#subForm{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.sub-modal #detail,#subForm,#authForm{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .sub-modal #detail{padding:14px 22px 18px}
-#subForm .sub-fields{overflow-y:auto;padding:2px 2px 8px;display:flex;flex-direction:column;gap:12px;overscroll-behavior:contain}
-#subForm label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:560;color:var(--ink)}
-#subForm input,#subForm select,#subForm textarea{width:100%;border:1px solid var(--hairline-strong);border-radius:9px;background:var(--surface-recessed);color:var(--ink);padding:0 12px;font-weight:420;transition:border-color .15s ease,background .15s ease}
-#subForm input:focus,#subForm select:focus,#subForm textarea:focus{outline:none;background:var(--card);border-color:var(--ink)}
-#subForm input,#subForm select{height:40px;font-size:14px}
+#subForm .sub-fields,#authForm .sub-fields{overflow-y:auto;padding:2px 2px 8px;display:flex;flex-direction:column;gap:12px;overscroll-behavior:contain}
+#subForm label,#authForm label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:560;color:var(--ink)}
+#subForm input,#subForm select,#subForm textarea,#authForm input{width:100%;border:1px solid var(--hairline-strong);border-radius:9px;background:var(--surface-recessed);color:var(--ink);padding:0 12px;font-weight:420;transition:border-color .15s ease,background .15s ease}
+#subForm input:focus,#subForm select:focus,#subForm textarea:focus,#authForm input:focus{outline:none;background:var(--card);border-color:var(--ink)}
+#subForm input,#subForm select,#authForm input{height:40px;font-size:14px}
+
+/* Settings: Security & Credential Authentication (Passkey + TOTP) */
+.auth-summary-badges{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.auth-security-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.auth-panel{display:flex;flex-direction:column;gap:14px;padding:16px;border-radius:var(--round);background:var(--surface-recessed);border:1px solid var(--hairline)}
+.auth-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.auth-panel-head h3{font-size:14.5px;font-weight:640;color:var(--ink);margin:0 0 3px}
+.auth-panel-head .sub-muted{font-size:12px;line-height:1.45}
+.auth-empty{padding:12px 13px;border-radius:9px;background:var(--card);border:1px dashed var(--hairline-strong);font-size:12.5px;color:var(--muted);line-height:1.55}
+.auth-pk-list{list-style:none;margin:0;padding:0;border:1px solid var(--hairline);border-radius:10px;background:var(--card);overflow:hidden}
+.auth-pk-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 13px;border-top:1px solid var(--hairline)}
+.auth-pk-row:first-child{border-top:0}
+.auth-pk-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.auth-pk-name-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.auth-pk-name-line strong{font-size:13.5px;color:var(--ink);overflow-wrap:anywhere}
+.auth-alg-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font:600 10.5px/1.5 Menlo,Consolas,monospace;background:var(--surface-recessed);border:1px solid var(--hairline-strong);color:var(--muted)}
+.auth-pk-meta{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.auth-pk-del{flex:none;min-height:32px;padding:0 10px}
+.auth-policy-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--hairline)}
+.auth-policy-copy{flex:1;min-width:160px}
+.auth-policy-copy strong{display:block;font-size:13px;color:var(--ink);margin-bottom:2px}
+.auth-policy-copy .sub-muted{font-size:11.5px;line-height:1.45}
+.auth-totp-active{display:flex;flex-direction:column;gap:8px;padding:12px 13px;border-radius:10px;background:var(--card);border:1px solid var(--hairline)}
+.auth-kv{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--muted)}
+.auth-kv strong{color:var(--ink);font-variant-numeric:tabular-nums}
+.auth-panel-actions{display:flex;align-items:center;justify-content:flex-start;gap:10px;flex-wrap:wrap}
+.auth-qr-stage{display:grid;grid-template-columns:184px minmax(0,1fr);gap:16px;align-items:center}
+.auth-qr-box{width:184px;height:184px;padding:8px;border-radius:12px;background:#ffffff;border:1px solid var(--hairline-strong);display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.06)}
+.auth-qr-svg{width:100%;height:100%;display:block}
+.auth-qr-meta{display:flex;flex-direction:column;gap:10px;min-width:0}
+.auth-secret-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.auth-secret-code{flex:1;min-width:0;padding:8px 10px;border-radius:8px;background:var(--surface-recessed);border:1px solid var(--hairline-strong);font:600 12px/1.45 Menlo,Consolas,monospace;color:var(--ink);word-break:break-all;user-select:all;-webkit-user-select:all}
+.auth-recovery-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.auth-recovery-grid code{display:block;text-align:center;padding:9px 8px;border-radius:8px;background:var(--surface-recessed);border:1px solid var(--hairline-strong);font:600 13px/1.3 Menlo,Consolas,monospace;letter-spacing:.05em;color:var(--ink);user-select:all;-webkit-user-select:all}
+.auth-qr-fallback{font-size:12px;color:#555;text-align:center;padding:12px}
 #subForm textarea{padding:10px 12px;font:12.5px/1.5 Menlo,Consolas,monospace;min-height:86px;resize:vertical}
 #subForm .sub-check{flex-direction:row;align-items:center;gap:8px;min-height:34px;cursor:pointer;font-weight:500}
 #subForm .sub-check input{width:17px;height:17px;padding:0;margin:0;flex:none;accent-color:var(--cta-bg)}
@@ -1714,15 +1771,15 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
 [data-theme=swiss] .sampletime{border-top:1px solid var(--edge);padding-top:10px;margin-top:auto}
 [data-theme=swiss] .nodes{flex:1;gap:10px;border-top:1px solid var(--edge);padding:12px 0}
 [data-theme=swiss] .node{background:var(--soft)}
-[data-theme=swiss] :is(.panel-surface,.sub-block,#looks .group,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.styles-flagship .theme-card,.styles-classic button,.sub-code,dialog,.services li.svc-row,.services .svc-move-btn,.sub-client-strip,.sub-client-badge,.sub-limit-box,.clients-kpi,.sub-client-row.is-blocked){border-radius:0}
+[data-theme=swiss] :is(.panel-surface,.sub-block,#looks .group,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.styles-flagship .theme-card,.styles-classic button,.sub-code,dialog,.services li.svc-row,.services .svc-move-btn,.sub-client-strip,.sub-client-badge,.sub-limit-box,.clients-kpi,.sub-client-row.is-blocked,.auth-panel,.auth-empty,.auth-pk-list,.auth-alg-badge,.auth-totp-active,.auth-qr-box,.auth-secret-code,.auth-recovery-grid code){border-radius:0}
 [data-theme=swiss] .services li.svc-row.drag-over-top{box-shadow:inset 0 2px 0 var(--orange)}
 [data-theme=swiss] .services li.svc-row.drag-over-bottom{box-shadow:inset 0 -2px 0 var(--orange)}
 [data-theme=swiss] .view-head h1{font-family:Menlo,Consolas,monospace;font-size:20px;letter-spacing:.04em;text-transform:uppercase}
 [data-theme=swiss] .theme-tier-label{font-family:Menlo,Consolas,monospace}
 
 /* Classic 7 Themes Shell Harmony */
-:is([data-theme=ascii],[data-theme=ink]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.app-nav,.nav-item,.styles-flagship .theme-card,.styles-classic button,.sub-code,.services li.svc-row,.services .svc-move-btn,.sub-client-strip,.sub-client-badge,.sub-limit-box,.clients-kpi,.sub-client-row.is-blocked){border-radius:0}
-:is([data-theme=terminal],[data-theme=pixel]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-seg,.app-nav,.sub-code,.sub-client-strip,.sub-limit-box,.clients-kpi){border-radius:5px}
+:is([data-theme=ascii],[data-theme=ink]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-copy-btn,.sub-btn-primary,.sub-btn-ghost,.sub-seg,.sub-seg button,.app-nav,.nav-item,.styles-flagship .theme-card,.styles-classic button,.sub-code,.services li.svc-row,.services .svc-move-btn,.sub-client-strip,.sub-client-badge,.sub-limit-box,.clients-kpi,.sub-client-row.is-blocked,.auth-panel,.auth-empty,.auth-pk-list,.auth-alg-badge,.auth-totp-active,.auth-qr-box,.auth-secret-code,.auth-recovery-grid code){border-radius:0}
+:is([data-theme=terminal],[data-theme=pixel]) :is(.panel-surface,.sub-block,.sub-profile-chip,.sub-copybar,.sub-seg,.app-nav,.sub-code,.sub-client-strip,.sub-limit-box,.clients-kpi,.auth-panel,.auth-pk-list,.auth-totp-active,.auth-qr-box,.auth-secret-code,.auth-recovery-grid code){border-radius:5px}
 [data-theme=terminal] .panel-surface,[data-theme=terminal] .sub-block,[data-theme=terminal] .bento-stat{background:#112028}
 [data-theme=terminal] .top-actions>button{border:0;box-shadow:none;border-radius:0;background:none}
 [data-theme=terminal] .top-actions>button:hover{color:var(--blue);background:var(--focus)}
@@ -1731,7 +1788,7 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
    7. RESPONSIVE TABLET & MOBILE FLOATING DOCK (<= 768px & <= 640px)
    ========================================================================== */
 @media(max-width:1060px){
- .nodes-workspace,.subs-workspace,.settings-grid{grid-template-columns:1fr}
+ .nodes-workspace,.subs-workspace,.settings-grid,.auth-security-grid{grid-template-columns:1fr}
  .bento-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:768px){
@@ -1860,8 +1917,19 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  .drawer-foot .sub-tpl-right{display:grid;grid-template-columns:1fr 1fr;gap:8px}
  .drawer-foot button{min-height:44px}
  #subForm .sub-grid,#subForm .sub-grid-3{grid-template-columns:1fr}
- #subForm input,#subForm select,#subForm textarea{font-size:16px;height:44px}
+ #subForm input,#subForm select,#subForm textarea,#authForm input{font-size:16px;height:44px}
  #subForm textarea{height:auto}
+ .auth-panel{padding:14px 12px}
+ .auth-panel-head{flex-direction:column;align-items:stretch}
+ .auth-panel-head button,.auth-panel-actions button{width:100%;min-height:44px}
+ .auth-pk-del{min-height:44px;min-width:44px;padding:0 12px}
+ .auth-policy-row{flex-direction:column;align-items:stretch}
+ #authPasswordPolicy button{min-height:44px}
+ .auth-qr-stage{grid-template-columns:1fr;justify-items:center}
+ .auth-qr-meta{width:100%}
+ #authCopyTotpSecret,#authCopyRecovery{width:100%;min-height:44px}
+ #login,#totpForm{padding:32px 22px 28px}
+ #totpForm .login-link-btn{min-height:44px}
  .sub-parse-row{flex-direction:column;align-items:stretch}
  .sub-parse-row input{flex:0 0 auto;height:44px!important;font-size:15px!important}
  .sub-parse-row button{min-height:44px;width:100%}
@@ -1870,6 +1938,6 @@ dialog.code-drawer::backdrop{background:rgba(9,11,16,.44);backdrop-filter:blur(6
  .sub-modal-actions button{min-height:44px}
 }
 @media(pointer:coarse){
- .sub-btn-primary,.sub-btn-ghost,.sub-icon-btn,.sub-edit-btn,.sub-copy-btn,.sub-seg button,.sub-profile-chip,.sub-client-act-btn{min-height:44px}
+ .sub-btn-primary,.sub-btn-ghost,.sub-icon-btn,.sub-edit-btn,.sub-copy-btn,.sub-seg button,.sub-profile-chip,.sub-client-act-btn,.auth-pk-del,#authCopyTotpSecret,#authCopyRecovery,#passkeyLoginBtn{min-height:44px}
  #manage .services .svc-move-btn{min-width:44px;min-height:44px;border:1px solid var(--hairline)}
 }

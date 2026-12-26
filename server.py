@@ -10,6 +10,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 import access
+import auth
 import catalog
 import enrollment
 from monitor import Monitor
@@ -39,7 +40,9 @@ PWA_PUBLIC_PATHS = frozenset({
 })
 COOKIE = 'vm_gate_8080'
 _SUBS_INIT_LOCK = threading.Lock()
+_AUTH_INIT_LOCK = threading.Lock()
 SUB_MAX_BODY = 72000
+AUTH_MAX_BODY = 16384
 
 
 class Server(ThreadingHTTPServer):
@@ -75,6 +78,8 @@ class Handler(BaseHTTPRequestHandler):
                          "style-src 'self'; img-src 'self' data:; connect-src 'self'; "
                          "manifest-src 'self'; worker-src 'self'; base-uri 'none'; "
                          "form-action 'none'; frame-ancestors 'none'")
+        if self.is_https():
+            self.send_header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
@@ -144,6 +149,49 @@ class Handler(BaseHTTPRequestHandler):
             return 'http://' + host
         return f'http://127.0.0.1:{self.server.server_port}'
 
+    def get_auth(self):
+        mgr = getattr(self.server, 'auth', None)
+        if mgr is None:
+            with _AUTH_INIT_LOCK:
+                mgr = getattr(self.server, 'auth', None)
+                if mgr is None:
+                    mon = getattr(self.server, 'monitor', None)
+                    state_dir = getattr(mon, 'state_dir', None)
+                    mgr = auth.AuthManager(state_dir=state_dir)
+                    self.server.auth = mgr
+        return mgr
+
+    def expected_origin(self):
+        host = self.headers.get('Host')
+        if host:
+            return 'http://' + host
+        return f'http://127.0.0.1:{self.server.server_port}'
+
+    def expected_rp_id(self):
+        return urlsplit(self.expected_origin()).hostname or 'localhost'
+
+    def is_https(self):
+        return self.trust_proxy() and self.headers.get('X-Forwarded-Proto') == 'https'
+
+    def read_json_body(self, max_bytes=AUTH_MAX_BODY, *, allow_empty=False):
+        size = self.headers.get('Content-Length', '')
+        if self.headers.get('Transfer-Encoding'):
+            return None
+        if not size:
+            return {} if allow_empty else None
+        if not size.isdigit() or len(size) > 6:
+            return None
+        n = int(size)
+        if n == 0:
+            return {} if allow_empty else None
+        if n > max_bytes or self.headers.get_content_type() != 'application/json':
+            return None
+        try:
+            body = json.loads(self.rfile.read(n))
+        except Exception:
+            return None
+        return body if isinstance(body, dict) else None
+
     def trust_proxy(self):
         return os.environ.get('MONITOR_TRUST_PROXY') == '1'
 
@@ -161,6 +209,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
+        if self.is_https():
+            self.send_header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
         if status == 200 and filename:
             self.send_header('Content-Disposition', f'inline; filename="{filename}"')
             self.send_header('Profile-Update-Interval', '1')
@@ -204,10 +254,20 @@ class Handler(BaseHTTPRequestHandler):
                 cache_control = 'public, max-age=86400'
             return self.reply(200, (STATIC/name).read_bytes(), mime,
                               cache_control=cache_control, extra_headers=extra_headers)
-        if self.path not in ('/gate/status', '/gate/sources', '/gate/subs'):
+        if self.path == '/gate/auth/meta':
+            try:
+                return self.reply(200, self.get_auth().public_meta())
+            except OSError:
+                return self.reply(503, {'error': '认证配置暂不可用'})
+        if self.path not in ('/gate/status', '/gate/sources', '/gate/subs', '/gate/auth'):
             return self.reply(404)
         if not self.server.gate.current(self.token()):
             return self.reply(401)
+        if self.path == '/gate/auth':
+            try:
+                return self.reply(200, self.get_auth().overview())
+            except OSError:
+                return self.reply(503, {'error': '认证存储不可用，请检查服务端文件权限'})
         if self.path == '/gate/subs':
             try:
                 subs = self.get_subs()
@@ -314,16 +374,153 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, {'error': '提交参数无效'})
             except OSError:
                 return self.reply(503, {'error': '保存失败，请检查服务端文件权限'})
+        if self.path.startswith('/gate/auth/'):
+            return self.handle_auth_post(token)
         if self.path != '/gate/login':
             return self.reply(404)
         length = self.headers.get('Content-Length','')
         if (self.headers.get_content_type() != 'text/plain' or not length.isdigit()
                 or len(length)>3 or int(length)>128 or self.headers.get('Transfer-Encoding')):
             return self.reply(400)
-        status, session = self.server.gate.login(self.rfile.read(int(length)))
-        if session:
-            self.server.gate.revoke(token)
-        return self.reply(status, cookie=session)
+        raw_pw = self.rfile.read(int(length))
+        peer = self.client_ip()
+        if self.server.gate.is_rate_limited(peer):
+            return self.reply(429)
+        try:
+            mgr = self.get_auth()
+        except OSError:
+            return self.reply(503, {'error': '认证存储不可用'})
+        if mgr.password_disabled():
+            return self.reply(403, {'error': '已启用仅通行密钥登录，密码登录已禁用'})
+        status = self.server.gate.verify_password(raw_pw, client_ip=peer)
+        if status != 200:
+            return self.reply(status)
+        if mgr.totp_enabled():
+            chal = mgr.issue_pending_totp_challenge()
+            return self.reply(200, {'requiresTotp': True, 'challenge': chal})
+        session = self.server.gate.issue_session(revoke_token=token)
+        return self.reply(200, cookie=session)
+
+    def handle_auth_post(self, token):
+        action = self.path[len('/gate/auth/'):]
+        peer = self.client_ip()
+        try:
+            mgr = self.get_auth()
+        except OSError:
+            return self.reply(503, {'error': '认证存储不可用，请检查服务端文件权限'})
+
+        # Unauthenticated auth completion endpoints
+        if action == 'totp/verify':
+            if self.server.gate.is_rate_limited(peer):
+                return self.reply(429, {'error': '尝试过多，请稍后再试'})
+            body = self.read_json_body(4096)
+            if body is None:
+                return self.reply(400, {'error': '请求无效'})
+            try:
+                res = mgr.verify_login_totp(body)
+            except auth.AuthError as e:
+                self.server.gate.record_failure(peer)
+                return self.reply(e.status, {'error': str(e)})
+            except OSError:
+                return self.reply(503, {'error': '保存验证状态失败'})
+            self.server.gate.clear_failures(peer)
+            session = self.server.gate.issue_session(revoke_token=token)
+            return self.reply(200, res, cookie=session)
+
+        if action == 'passkey/login/options':
+            if self.read_json_body(1024, allow_empty=True) is None:
+                return self.reply(400, {'error': '请求无效'})
+            try:
+                opts = mgr.begin_passkey_login(origin=self.expected_origin(), rp_id=self.expected_rp_id())
+                return self.reply(200, opts)
+            except auth.AuthError as e:
+                return self.reply(e.status, {'error': str(e)})
+
+        if action == 'passkey/login/verify':
+            if self.server.gate.is_rate_limited(peer):
+                return self.reply(429, {'error': '尝试过多，请稍后再试'})
+            body = self.read_json_body(AUTH_MAX_BODY)
+            if body is None:
+                return self.reply(400, {'error': '请求无效'})
+            try:
+                res = mgr.finish_passkey_login(body, origin=self.expected_origin(), rp_id=self.expected_rp_id())
+            except auth.AuthError as e:
+                self.server.gate.record_failure(peer)
+                return self.reply(e.status, {'error': str(e)})
+            self.server.gate.clear_failures(peer)
+            session = self.server.gate.issue_session(revoke_token=token)
+            return self.reply(200, res, cookie=session)
+
+        # Authenticated auth management endpoints
+        if action not in (
+            'passkey/register/options', 'passkey/register/verify', 'passkey/remove',
+            'policy', 'totp/setup', 'totp/confirm', 'totp/disable',
+        ):
+            return self.reply(404)
+        if not self.server.gate.current(token):
+            return self.reply(401)
+
+        try:
+            if action == 'passkey/register/options':
+                if self.read_json_body(1024, allow_empty=True) is None:
+                    return self.reply(400, {'error': '请求无效'})
+                return self.reply(200, mgr.begin_passkey_registration(
+                    origin=self.expected_origin(), rp_id=self.expected_rp_id()
+                ))
+            if action == 'passkey/register/verify':
+                body = self.read_json_body(AUTH_MAX_BODY)
+                if body is None:
+                    return self.reply(400, {'error': '请求无效'})
+                return self.reply(200, mgr.finish_passkey_registration(
+                    body, origin=self.expected_origin(), rp_id=self.expected_rp_id()
+                ))
+            if action == 'passkey/remove':
+                body = self.read_json_body(4096)
+                if body is None:
+                    return self.reply(400, {'error': '请求无效'})
+                return self.reply(200, mgr.remove_passkey(body))
+            if action == 'policy':
+                body = self.read_json_body(4096)
+                if body is None:
+                    return self.reply(400, {'error': '请求无效'})
+                return self.reply(200, mgr.update_policy(body))
+            if action == 'totp/setup':
+                if self.read_json_body(1024, allow_empty=True) is None:
+                    return self.reply(400, {'error': '请求无效'})
+                return self.reply(200, mgr.begin_totp_setup())
+            if action == 'totp/confirm':
+                body = self.read_json_body(4096)
+                if body is None:
+                    return self.reply(400, {'error': '请求无效'})
+                return self.reply(200, mgr.confirm_totp_setup(body))
+            if action == 'totp/disable':
+                if self.server.gate.is_rate_limited(peer):
+                    return self.reply(429, {'error': '尝试过多，请稍后再试'})
+                body = self.read_json_body(4096)
+                if body is None:
+                    return self.reply(400, {'error': '请求无效'})
+                pw = body.get('password')
+                pw_ok = False
+                pw_attempted = isinstance(pw, str) and len(pw) > 0
+                if pw_attempted:
+                    pw_status = self.server.gate.verify_password(pw.encode('utf-8'), client_ip=peer)
+                    if pw_status == 429:
+                        return self.reply(429, {'error': '尝试过多，请稍后再试'})
+                    pw_ok = pw_status == 200
+                try:
+                    res = mgr.disable_totp(body, password_ok=pw_ok)
+                except auth.AuthError as e:
+                    if e.status == 401 and not pw_attempted:
+                        self.server.gate.record_failure(peer)
+                    return self.reply(e.status, {'error': str(e)})
+                self.server.gate.clear_failures(peer)
+                return self.reply(200, res)
+        except auth.AuthError as e:
+            return self.reply(e.status, {'error': str(e)})
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return self.reply(400, {'error': '提交参数无效'})
+        except OSError:
+            return self.reply(503, {'error': '保存失败，请检查服务端文件权限'})
 
 
 def main():
@@ -339,6 +536,7 @@ def main():
         monitor.health_listener = subs.update_health
         httpd.monitor = monitor
         httpd.subs = subs
+        httpd.auth = auth.AuthManager(state_dir=monitor.state_dir)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         try:
             monitor.thread.start()

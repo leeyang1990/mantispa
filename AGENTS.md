@@ -9,8 +9,8 @@
 
 1. **零外部数据库与原子持久化**
    - 单进程 Python 3.11+ 标准库运行，无第三方运行依赖。
-   - 监控状态与服务顺序存放在 `state/status.json`，代理节点与多端订阅密钥隔离存放在 `state/subs_vault.json`，下游订阅拉取遥测与拦截名单独立存放在 `state/sub_telemetry.json`（不频繁改写含密钥的 `subs_vault.json`）。
-   - 三者均通过临时文件 `0600` + `fsync` + 原子 `replace` 写入；**切勿手工热改正在运行容器的 `state/*.json`**，应始终通过 HTTP API 操作。
+   - 监控状态与服务顺序存放在 `state/status.json`，代理节点与多端订阅密钥隔离存放在 `state/subs_vault.json`，下游订阅拉取遥测与拦截名单独立存放在 `state/sub_telemetry.json`，WebAuthn Passkey 公钥、TOTP 密钥及恢复码加盐哈希隔离存放在 `state/auth_vault.json`（未配置 Passkey/TOTP 时不创建，完全向后兼容单密码登录）。
+   - 四者均通过临时文件 `0600` + `fsync` + 原子 `replace` 写入；**切勿手工热改正在运行容器的 `state/*.json`**，应始终通过 HTTP API 操作。
 2. **目录权限与最小权限容器**
    - `private/`（`MONITOR_CONFIG`，容器内默认 `/private`）：挂载为 **只读 `:ro`**，目录权限 `0700`，内部文件严格 `0600`。全新部署仅需 `private/password`（16–128 字节随机字符串）。
    - `state/`（`MONITOR_STATE`，容器内默认 `/state`）：挂载为 **可写 `:rw`**，目录权限 `0700`，属主与容器运行 UID/GID 一致（默认 `99:100`）。
@@ -26,7 +26,7 @@
 
 ## 2. 三种标准部署模式
 
-> 官方多架构镜像（`linux/amd64` + `linux/arm64`）：`leeyang1990/mantispa:latest`（生产建议锁定版本标签如 `leeyang1990/mantispa:v1.4.0`）。  
+> 官方多架构镜像（`linux/amd64` + `linux/arm64`）：`leeyang1990/mantispa:latest`（生产建议锁定版本标签如 `leeyang1990/mantispa:v1.5.0`）。  
 > 下文所有公网域名与 IP 均为 RFC 占位符（`mantispa.example.com`、`198.51.100.x`、`203.0.113.x`、`192.0.2.x`），执行时请替换为用户实际值。
 
 ### 前置准备（所有模式通用）
@@ -49,7 +49,7 @@ chmod 600 private/password
 ```yaml
 services:
   mantispa:
-    image: leeyang1990/mantispa:v1.4.0
+    image: leeyang1990/mantispa:v1.5.0
     container_name: mantispa
     user: "99:100"
     restart: unless-stopped
@@ -81,17 +81,17 @@ services:
   - `MONITOR_INGEST_URL=https://mantispa.example.com`（必须 `https://`，无末尾 `/`）
   - `MONITOR_PROXY=CaddyV2`（唯一允许连接后端的反向代理容器名或内网 IP；`nas_server.py` 启动与每次请求均按 `socket.gethostbyname(MONITOR_PROXY)` 校验来源 IP，并安全解析 `CF-Connecting-IP` → `X-Forwarded-For` 首跳合法 IP → `X-Real-IP` → socket 对端 IP）
   - `MONITOR_TRUST_PROXY=1`（信任反代覆写的转发 IP 请求头用于登录、订阅限流与下游设备监控；`server.py` 不可信直连下默认严格忽略转发头防伪造）
-- 会话 Cookie 自动升级为 `__Secure-vps_monitor; Path=/gate/; HttpOnly; SameSite=Strict; Secure`。
+- 会话 Cookie 自动升级为 `__Secure-vps_monitor; Path=/gate/; HttpOnly; SameSite=Strict; Secure`，且所有 HTTPS 响应自动附加 `Strict-Transport-Security: max-age=31536000; includeSubDomains`（HSTS）。
 
-#### 反向代理 21 条路径白名单（含 6 个 PWA 免登录静态路径）
+#### 反向代理 23 条路径白名单（含 6 个 PWA 免登录静态路径与认证接口）
 
-反向代理仅允许转发以下 **21 条路径**，其余一律返回 `404`（特别是禁止暴露 `/health`）：
+反向代理仅允许转发以下 **23 条路径**，其余一律返回 `404`（特别是禁止暴露 `/health`）：
 
 | 分组 | 数量 | 精确路径 / 前缀 |
 | --- | --- | --- |
 | 应用壳静态资源 | 3 | `/`, `/site.css`, `/app.js` |
 | PWA 安装资源（免登录） | 6 | `/manifest.webmanifest`, `/sw.js`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/apple-touch-icon.png` |
-| 管理接口（需会话 Cookie + `Origin`） | 8 | `/gate/login`, `/gate/logout`, `/gate/status`, `/gate/sources`, `/gate/services`, `/gate/install`, `/gate/subs`, `/gate/subs/*` |
+| 管理与凭据认证接口（Cookie / Passkey / TOTP + `Origin`） | 10 | `/gate/login`, `/gate/logout`, `/gate/auth`, `/gate/auth/*`, `/gate/status`, `/gate/sources`, `/gate/services`, `/gate/install`, `/gate/subs`, `/gate/subs/*` |
 | 只读探针上报（Bearer Token） | 3 | `/probe/agent.py`, `/probe/enroll`, `/probe/report` |
 | 客户端订阅导出（高熵 Token） | 1 | `/sub/*` |
 
@@ -107,7 +107,7 @@ mantispa.example.com {
     @allowed path / /site.css /app.js \
         /manifest.webmanifest /sw.js \
         /icon-192.png /icon-512.png /icon-maskable-512.png /apple-touch-icon.png \
-        /gate/login /gate/logout /gate/status /gate/sources \
+        /gate/login /gate/logout /gate/auth /gate/auth/* /gate/status /gate/sources \
         /gate/services /gate/install /gate/subs /gate/subs/* \
         /probe/agent.py /probe/enroll /probe/report \
         /sub/*
@@ -180,8 +180,20 @@ location ^~ /sub/ {
 
 | 端点 | 方法 | Content-Type / 请求体 | 响应与说明 |
 | --- | --- | --- | --- |
-| `/gate/login` | `POST` | `text/plain`，Body 为密码（无额外引号，可带/不带换行） | `200` 写入会话 Cookie；`401` 密码错误；`429` 连续失败限流（60s） |
+| `/gate/login` | `POST` | `text/plain`，Body 为密码（无额外引号，可带/不带换行） | 未开 TOTP 时 `200` 直接写入会话 Cookie；已开 TOTP 时返回 `200 {"requiresTotp": true, "challenge": "..."}`（不发 Cookie，需接着调用 `/gate/auth/totp/verify`）；仅 Passkey 模式返回 `403`；密码错误 `401`；按真实客户端 IP 限流 `429` |
 | `/gate/logout` | `POST` | 空 Body | `200` 吊销当前会话并清空 Cookie |
+| `/gate/auth/meta` | `GET` | —（未登录可读，严格校验 `Host`） | 仅返回布尔值 `{passkeyEnabled, passwordEnabled, totpEnabled}`，绝不泄露凭据 ID 或设备名 |
+| `/gate/auth/passkey/login/options` | `POST` | 空 Body 或 `{}`（需 `Origin`） | 返回 WebAuthn `PublicKeyCredentialRequestOptions`（32 字节 120s 一次性挑战） |
+| `/gate/auth/passkey/login/verify` | `POST` | `application/json` WebAuthn 断言 | 严格校验 `webauthn.get`、`challenge`、`origin`、`rpIdHash`、`UP`、`signCount`（允许 `0`，非零严格递增）与 `ES256`/`RS256` 公钥签名；通过后直接签发会话 Cookie，失败按真实 IP 限流 `429` |
+| `/gate/auth/totp/verify` | `POST` | `application/json` `{challenge, code}` | 校验 6 位 RFC 6238 动态码（±1 步长 + 防重放）或一次性恢复码；通过后签发会话 Cookie，失败按真实 IP 限流 `429` |
+| `/gate/auth` | `GET` | —（需登录） | 返回脱敏认证管理概览 `{passkeys, totp: {enabled, enabledAt, recoveryRemaining}, policy}` |
+| `/gate/auth/passkey/register/options` | `POST` | 空 Body 或 `{}`（需登录 + `Origin`） | 返回 WebAuthn `PublicKeyCredentialCreationOptions`（支持 `ES256` `-7` 与 `RS256` `-257`） |
+| `/gate/auth/passkey/register/verify` | `POST` | `application/json` `{name, credential}`（需登录） | 校验注册响应并将公钥原子持久化至 `state/auth_vault.json`（`0600`） |
+| `/gate/auth/passkey/remove` | `POST` | `application/json` `{id, confirm: true}`（需登录） | 删除通行密钥；若开启仅 Passkey 登录且为最后一把密钥则返回 `409` 防锁死 |
+| `/gate/auth/policy` | `POST` | `application/json` `{passwordDisabled: bool}`（需登录） | 切换是否关闭密码登录；至少存在 1 把已注册 Passkey 时才允许设为 `true` |
+| `/gate/auth/totp/setup` | `POST` | 空 Body 或 `{}`（需登录） | 生成临时 20 字节 Base32 密钥与标准 `otpauth://` URI（确认前不生效） |
+| `/gate/auth/totp/confirm` | `POST` | `application/json` `{code}`（需登录） | 验证 1 次有效 6 位动态码后激活 TOTP，并一次性返回 8 个随机恢复码（服务端仅存 PBKDF2 加盐哈希） |
+| `/gate/auth/totp/disable` | `POST` | `application/json` `{password}` 或 `{code}`（需登录） | 验证当前密码或有效动态码/恢复码后关闭 TOTP |
 | `/gate/status` | `GET` | — | 返回 `{now, source, cards, tcp, hosts, quotas, history, revision, storage_error, tcp_stale, localOnly}`；`cards` 严格按持久化排序返回 |
 | `/gate/sources` | `GET` | — | 返回 `private/services/*.json` 中尚未加入监控的候选来源 `{sources, invalid, revision}` |
 | `/gate/subs` | `GET` | — | 返回完整订阅控制台概览（脱敏，不含明文 Token/密码/UUID） |
@@ -395,8 +407,9 @@ private/                       # 0700，属主 99:100，容器内挂载 :ro
 1. **容器安全与健康**：
    - `docker inspect` 确认非 root（`99:100`）、`ReadonlyRootfs: true`、`private/` 为 `:ro`、`state/` 为 `:rw`、权限均为 `0700`。
    - 容器内 `GET http://127.0.0.1:8080/health` 返回 `200`；公网 `GET $BASE/health` 返回 `404` 或 `403`。
-2. **认证与 PWA 路由**：
-   - 未登录 `GET $BASE/gate/status` 返回 `401`。
+2. **认证、HSTS 与 PWA 路由**：
+   - 未登录 `GET $BASE/gate/status` 与 `GET $BASE/gate/auth` 返回 `401`；`GET $BASE/gate/auth/meta` 返回 `200` 且仅含 3 个布尔字段、无敏感信息。
+   - HTTPS 反代模式下，确认响应头包含 `Strict-Transport-Security: max-age=31536000; includeSubDomains`、`Cache-Control: private, no-store`（敏感接口）以及 `Content-Security-Policy`（无任何外联域名）。
    - 未登录访问 `/`、`/manifest.webmanifest`、`/sw.js`、`/icon-192.png`、`/icon-512.png`、`/icon-maskable-512.png`、`/apple-touch-icon.png` 均返回 `200`，且 `/sw.js` 含 `Service-Worker-Allowed: /`。
 3. **服务管理、排序与重启持久化**：
    - 登录后 `GET $BASE/gate/status` 返回 `200`，记录 `revision` 与当前 `cards` 顺序。
@@ -408,7 +421,24 @@ private/                       # 0700，属主 99:100，容器内挂载 :ro
 5. **收尾清理**：
    - 删除临时 Cookie Jar 与脚本临时文件，确认未在终端/回复中输出任何明文凭证。
 
-### 4.2 快速回退路径
+### 4.2 凭据误锁紧急恢复（仅 Passkey 误锁 / 丢失 TOTP 与恢复码）
+
+若因开启「仅允许通行密钥登录」后丢失全部 Passkey，或丢失 TOTP 验证器及全部一次性恢复码而无法登录网页控制台，**无需重置监控状态或订阅密钥库**，在宿主机按以下任一方式恢复即可：
+
+- **方式一（推荐 · 环境变量软恢复，保留已注册 Passkey 列表）：**
+  1. 在容器环境变量中临时增加 `MONITOR_AUTH_RESET=1` 并重启容器（`docker compose up -d`）；
+  2. 启动时后端会自动将 `passwordDisabled` 恢复为 `false` 并关闭 TOTP 2FA；
+  3. 立即使用 `private/password` 登录控制台，在「设置 → 安全与凭据认证」重新注册备用 Passkey 或重置 TOTP；
+  4. **务必移除 `MONITOR_AUTH_RESET=1`** 并再次重启容器，避免后续重启重复关闭 2FA。
+- **方式二（彻底清空认证库，回到初始单密码登录）：**
+  ```sh
+  docker compose stop mantispa
+  rm -f /srv/mantispa/state/auth_vault.json
+  docker compose start mantispa
+  ```
+  该操作仅删除 `state/auth_vault.json`，不会影响 `state/status.json`、`state/subs_vault.json` 与 `state/sub_telemetry.json`。
+
+### 4.3 快速回退路径
 
 ```sh
 # 1. 立即备份当前状态目录（保留 0700/0600 权限）

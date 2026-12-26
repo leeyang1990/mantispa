@@ -9,6 +9,7 @@
 !sub_parser.py
 !subscriptions.py
 !access.py
+!auth.py
 !server.py
 !nas_server.py
 !static

@@ -12,8 +12,8 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 
 FORBIDDEN_FILENAMES = {
-    'password', 'known_hosts', 'subs_vault.json', 'sub_telemetry.json', 'status.json',
-    'sources.json', 'targets.json', 'bill.json', 'hardware.json',
+    'password', 'known_hosts', 'subs_vault.json', 'sub_telemetry.json', 'auth_vault.json',
+    'status.json', 'sources.json', 'targets.json', 'bill.json', 'hardware.json',
 }
 FORBIDDEN_SUFFIXES = ('.key', '.pem', '.tar', '.tar.gz', '.tgz', '.zip', '.sqlite', '.sqlite3')
 FORBIDDEN_DIRS = {'private', 'state', 'evidence'}

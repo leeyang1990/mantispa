@@ -11,7 +11,7 @@ ARG MONITOR_UID=99
 ARG MONITOR_GID=100
 RUN useradd --no-create-home --no-log-init --uid "$MONITOR_UID" --gid "$MONITOR_GID" --home-dir /nonexistent --shell /usr/sbin/nologin monitor
 WORKDIR /app
-COPY accounting.py catalog.py enrollment.py collector.py probe.py sources.py monitor.py sub_parser.py subscriptions.py access.py server.py nas_server.py ./
+COPY accounting.py catalog.py enrollment.py collector.py probe.py sources.py monitor.py sub_parser.py subscriptions.py access.py auth.py server.py nas_server.py ./
 COPY static/ static/
 USER ${MONITOR_UID}:${MONITOR_GID}
 EXPOSE 8080

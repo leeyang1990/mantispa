@@ -546,6 +546,7 @@ function route(){
   $('#add').hidden=v!=='overview'||ro;
   $('#empty').hidden=v!=='overview'||!!data.cards.length;
   $('#subPolicyCard').hidden=ro;
+  if($('#authSecurityCard'))$('#authSecurityCard').hidden=ro;
   document.querySelector('[data-nav="nodes"]').hidden=ro;
   document.querySelector('[data-nav="subs"]').hidden=ro;
   for(const btn of document.querySelectorAll('#appNav .nav-item')){
@@ -554,7 +555,10 @@ function route(){
     else btn.removeAttribute('aria-current');
   }
   $('#settings').setAttribute('aria-expanded',String(v==='settings'));
-  if(v==='settings')manager();
+  if(v==='settings'){
+    manager();
+    if(!ro)loadAuthSettings();
+  }
   if(!ro&&(v==='nodes'||v==='subs'||v==='settings'||!subsData))loadSubs();
   if(modal.open)modal.close();
   if(tplDrawer?.open)tplDrawer.close();
@@ -579,6 +583,7 @@ function render(body){
   $('#loginWrap').hidden=true;
   $('#dashboard').hidden=false;
   $('#manageActions').hidden=$('#firstAdd').hidden=$('#manage').hidden=$('#subPolicyCard').hidden=!!data.readOnly;
+  if($('#authSecurityCard'))$('#authSecurityCard').hidden=!!data.readOnly;
   if($('#manageHint'))$('#manageHint').hidden=!!data.readOnly||data.cards.length<2;
   $('#readOnlyNote').hidden=!data.readOnly;
   $('#readOnlyNote').innerHTML=data.readOnly?readOnlyHelp():'';
@@ -604,8 +609,10 @@ function login(message=''){
   $('#viewNodes').hidden=true;
   $('#viewSubs').hidden=true;
   $('#subPolicyCard').hidden=true;
+  if($('#authSecurityCard'))$('#authSecurityCard').hidden=true;
   $('#overviewSummary').hidden=true;
   resetSubsUI();
+  resetAuthUI();
   dragServiceId=null;
   if($('#manageHint'))$('#manageHint').hidden=true;
   $('#manage').replaceChildren();
@@ -623,10 +630,13 @@ function login(message=''){
   $('#detail').replaceChildren();
   $('#title').replaceChildren();
   $('#loginWrap').hidden=false;
+  $('#login').hidden=false;
+  if($('#totpForm'))$('#totpForm').hidden=true;
   $('#dashboard').hidden=true;
   $('#error').textContent=message;
   $('#error').hidden=!message;
   document.body.classList.remove('disconnected');
+  loadAuthMeta();
 }
 function setTheme(value){
   theme=styles.includes(value)?value:'glass';
@@ -774,6 +784,7 @@ async function change(payload){
 function submitService(e){
   e.preventDefault();
   if(e.target.id==='subForm')return submitSubForm(e);
+  if(e.target.id==='authForm')return submitAuthForm(e);
   if(!data||data.readOnly||pending)return;
   const f=e.target, kind=f.dataset.kind;
   const fd=new FormData(f);
@@ -823,13 +834,22 @@ async function copyCommand(){
 $('#lan-note').hidden=location.protocol!=='http:'||['localhost','127.0.0.1'].includes(location.hostname);
 $('#login').onsubmit=async e=>{
   e.preventDefault();
-  const button=$('#login button');
+  const button=$('#loginSubmit')||$('#login button[type="submit"]');
   if(button.disabled)return;
   button.disabled=true;$('#error').hidden=true;
   try{
-    const response=await fetch('/gate/login',{method:'POST',body:$('#password').value,signal:AbortSignal.timeout(6000)});
+    const response=await fetch('/gate/login',{method:'POST',headers:{'Content-Type':'text/plain'},body:$('#password').value,signal:AbortSignal.timeout(6000)});
     $('#password').value='';
-    if(!response.ok)return login(response.status===429?'尝试过多，请稍后再试':response.status===401?'密码错误':'登录失败');
+    let body={};
+    try{body=await response.json();}catch{}
+    if(!response.ok){
+      const msg=body?.error||(response.status===429?'尝试过多，请稍后再试':response.status===401?'密码错误':response.status===403?'密码登录已禁用':'登录失败');
+      return login(msg);
+    }
+    if(body?.requiresTotp&&body?.challenge){
+      showTotpStep(body.challenge);
+      return;
+    }
     await poll();
   }catch{login('连接失败，请稍后重试');}
   finally{button.disabled=false;}
@@ -1007,6 +1027,8 @@ $('#detail').onclick=e=>{
   else if(b.id==='remove')removeService(cardFor(selected));
   else if(b.id==='confirm')change({action:'remove',id:selected,confirm:true});
   else if(b.id==='subConfirmAction')runSubConfirm();
+  else if(b.id==='authCopyTotpSecret')copyAuthText(b.dataset.copyVal,'已复制验证器 Base32 密钥');
+  else if(b.id==='authCopyRecovery')copyAuthText(b.dataset.copyVal,'已复制全部一次性恢复码');
   else if(b.id==='subUriParseBtn')parseUriIntoForm();
   else if(b.id==='subModalDelete'){
     const mode=b.dataset.delMode,id=b.dataset.delId;
@@ -2333,5 +2355,758 @@ $('#subTplReset').onclick=()=>{
     }
   );
 };
+/* ==========================================================================
+   Passkey (WebAuthn) + TOTP 2FA + Pure Local Offline SVG QR Code Generator
+   ========================================================================== */
+let authMeta={passkeyEnabled:false,passwordEnabled:true,totpEnabled:false};
+let authData=null,authBusy=false,pendingTotpChallenge='',totpRecoveryMode=false,pendingRecoveryNotice=null;
+
+function b64uToBytes(str){
+  const s=String(str||'').replace(/-/g,'+').replace(/_/g,'/');
+  const pad=s.length%4?'='.repeat(4-s.length%4):'';
+  const bin=atob(s+pad);
+  const out=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToB64u(buf){
+  const bytes=buf instanceof Uint8Array?buf:new Uint8Array(buf);
+  let bin='';
+  for(let i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+
+// Pure local ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level M, Versions 1..10)
+const QR_SPEC=[
+  null,
+  [10,1,16,0,0,[]],
+  [16,1,28,0,0,[6,18]],
+  [26,1,44,0,0,[6,22]],
+  [18,2,32,0,0,[6,26]],
+  [24,2,43,0,0,[6,30]],
+  [16,4,27,0,0,[6,34]],
+  [18,4,31,0,0,[6,22,38]],
+  [22,2,38,2,39,[6,24,42]],
+  [22,3,36,2,37,[6,26,46]],
+  [26,4,43,1,44,[6,28,50]],
+];
+
+function qrGfMul(a,b){
+  let r=0;
+  for(let i=0;i<8;i++){
+    if(b&1)r^=a;
+    const hi=a&0x80;
+    a=(a<<1)&0xff;
+    if(hi)a^=0x1d;
+    b>>>=1;
+  }
+  return r;
+}
+
+function qrRsGenPoly(deg){
+  let poly=[1];
+  let root=1;
+  for(let i=0;i<deg;i++){
+    const next=new Array(poly.length+1).fill(0);
+    for(let j=0;j<poly.length;j++){
+      next[j]^=poly[j];
+      next[j+1]^=qrGfMul(poly[j],root);
+    }
+    poly=next;
+    root=qrGfMul(root,2);
+  }
+  return poly;
+}
+
+function qrRsEcBytes(data,ecLen){
+  const gen=qrRsGenPoly(ecLen);
+  const rem=new Array(ecLen).fill(0);
+  for(const b of data){
+    const factor=b^rem[0];
+    rem.shift();
+    rem.push(0);
+    for(let j=0;j<ecLen;j++)rem[j]^=qrGfMul(gen[j+1],factor);
+  }
+  return rem;
+}
+
+function qrEncodeMatrix(text){
+  const payload=new TextEncoder().encode(text);
+  let ver=0;
+  for(let v=1;v<QR_SPEC.length;v++){
+    const [,g1b,g1d,g2b,g2d]=QR_SPEC[v];
+    const totalData=g1b*g1d+g2b*g2d;
+    const countBits=v<=9?8:16;
+    if(4+countBits+payload.length*8<=totalData*8){ver=v;break;}
+  }
+  if(!ver)return null;
+  const [ecLen,g1b,g1d,g2b,g2d,alignPos]=QR_SPEC[ver];
+  const totalData=g1b*g1d+g2b*g2d;
+  const bits=[];
+  const pushBits=(val,len)=>{for(let i=len-1;i>=0;i--)bits.push((val>>>i)&1);};
+  pushBits(0b0100,4);
+  pushBits(payload.length,ver<=9?8:16);
+  for(const b of payload)pushBits(b,8);
+  const capBits=totalData*8;
+  pushBits(0,Math.min(4,capBits-bits.length));
+  while(bits.length%8)bits.push(0);
+  const dataCW=[];
+  for(let i=0;i<bits.length;i+=8){
+    let b=0;
+    for(let j=0;j<8;j++)b=(b<<1)|bits[i+j];
+    dataCW.push(b);
+  }
+  let padToggle=0;
+  while(dataCW.length<totalData){
+    dataCW.push(padToggle?0x11:0xec);
+    padToggle^=1;
+  }
+  const blocks=[];
+  let off=0;
+  for(let i=0;i<g1b;i++){const d=dataCW.slice(off,off+g1d);off+=g1d;blocks.push([d,qrRsEcBytes(d,ecLen)]);}
+  for(let i=0;i<g2b;i++){const d=dataCW.slice(off,off+g2d);off+=g2d;blocks.push([d,qrRsEcBytes(d,ecLen)]);}
+  const codewords=[];
+  const maxD=Math.max(g1d,g2d);
+  for(let i=0;i<maxD;i++)for(const [d] of blocks)if(i<d.length)codewords.push(d[i]);
+  for(let i=0;i<ecLen;i++)for(const [,e] of blocks)codewords.push(e[i]);
+
+  const size=ver*4+17;
+  const mod=Array.from({length:size},()=>new Int8Array(size));
+  const fn=Array.from({length:size},()=>new Uint8Array(size));
+  const setFn=(r,c,v)=>{if(r>=0&&r<size&&c>=0&&c<size){mod[r][c]=v?1:0;fn[r][c]=1;}};
+  const drawFinder=(tr,tc)=>{
+    for(let dr=-1;dr<=7;dr++)for(let dc=-1;dc<=7;dc++){
+      const r=tr+dr,c=tc+dc;
+      if(r<0||r>=size||c<0||c>=size)continue;
+      const on=(dr>=0&&dr<=6&&dc>=0&&dc<=6)&&(dr===0||dr===6||dc===0||dc===6||(dr>=2&&dr<=4&&dc>=2&&dc<=4));
+      setFn(r,c,on);
+    }
+  };
+  drawFinder(0,0);drawFinder(0,size-7);drawFinder(size-7,0);
+  for(let i=8;i<size-8;i++){setFn(6,i,i%2===0);setFn(i,6,i%2===0);}
+  for(const r of alignPos)for(const c of alignPos){
+    if((r===6&&c===6)||(r===6&&c===size-7)||(r===size-7&&c===6))continue;
+    for(let dr=-2;dr<=2;dr++)for(let dc=-2;dc<=2;dc++){
+      setFn(r+dr,c+dc,Math.max(Math.abs(dr),Math.abs(dc))!==1);
+    }
+  }
+  // Reserve format info areas & dark module
+  for(let i=0;i<=8;i++){
+    if(i!==6){setFn(8,i,0);setFn(i,8,0);}
+    if(i<8){setFn(8,size-1-i,0);setFn(size-1-i,8,0);}
+  }
+  setFn(size-8,8,1);
+  // Version info for v >= 7 (BCH 18,6)
+  if(ver>=7){
+    let rem=ver;
+    for(let i=0;i<12;i++)rem=(rem<<1)^((rem>>>11)*0x1f25);
+    const vbits=(ver<<12)|rem;
+    for(let i=0;i<18;i++){
+      const bit=(vbits>>>i)&1;
+      const a=size-11+(i%3),b=Math.floor(i/3);
+      setFn(a,b,bit);setFn(b,a,bit);
+    }
+  }
+  // Place data bits in zigzag columns
+  let bitIdx=0;
+  const totalBits=codewords.length*8;
+  for(let right=size-1;right>=1;right-=2){
+    if(right===6)right=5;
+    const upward=((right+1)&2)===0;
+    for(let step=0;step<size;step++){
+      const r=upward?(size-1-step):step;
+      for(let j=0;j<2;j++){
+        const c=right-j;
+        if(!fn[r][c]){
+          const dark=bitIdx<totalBits?((codewords[bitIdx>>>3]>>>(7-(bitIdx&7)))&1):0;
+          mod[r][c]=dark;
+          bitIdx++;
+        }
+      }
+    }
+  }
+  const maskCond=(m,r,c)=>{
+    switch(m){
+      case 0:return (r+c)%2===0;
+      case 1:return r%2===0;
+      case 2:return c%3===0;
+      case 3:return (r+c)%3===0;
+      case 4:return (Math.floor(r/2)+Math.floor(c/3))%2===0;
+      case 5:return ((r*c)%2+(r*c)%3)===0;
+      case 6:return (((r*c)%2+(r*c)%3)%2)===0;
+      default:return (((r+c)%2+(r*c)%3)%2)===0;
+    }
+  };
+  const writeFormat=(grid,mask)=>{
+    const data=(0b00<<3)|mask; // ECC-M = 00
+    let rem=data;
+    for(let i=0;i<10;i++)rem=(rem<<1)^((rem>>>9)*0x537);
+    const fbits=((data<<10)|rem)^0x5412;
+    for(let i=0;i<=5;i++)grid[8][i]=(fbits>>>(14-i))&1;
+    grid[8][7]=(fbits>>>8)&1;
+    grid[8][8]=(fbits>>>7)&1;
+    grid[7][8]=(fbits>>>6)&1;
+    for(let i=9;i<15;i++)grid[14-i][8]=(fbits>>>(14-i))&1;
+    for(let i=0;i<8;i++)grid[8][size-1-i]=(fbits>>>i)&1;
+    for(let i=8;i<15;i++)grid[size-15+i][8]=(fbits>>>i)&1;
+    grid[size-8][8]=1;
+  };
+  const scoreGrid=grid=>{
+    let pen=0,dark=0;
+    for(let r=0;r<size;r++){
+      let run=1;
+      for(let c=0;c<size;c++){
+        if(grid[r][c])dark++;
+        if(c>0){
+          if(grid[r][c]===grid[r][c-1])run++;
+          else{if(run>=5)pen+=run-2;run=1;}
+        }
+      }
+      if(run>=5)pen+=run-2;
+    }
+    for(let c=0;c<size;c++){
+      let run=1;
+      for(let r=1;r<size;r++){
+        if(grid[r][c]===grid[r-1][c])run++;
+        else{if(run>=5)pen+=run-2;run=1;}
+      }
+      if(run>=5)pen+=run-2;
+    }
+    for(let r=0;r<size-1;r++)for(let c=0;c<size-1;c++){
+      const v=grid[r][c];
+      if(v===grid[r][c+1]&&v===grid[r+1][c]&&v===grid[r+1][c+1])pen+=3;
+    }
+    const bal=Math.abs(dark*20-size*size*10);
+    pen+=Math.floor(bal/(size*size))*10;
+    return pen;
+  };
+  let best=null,bestScore=1e9;
+  for(let m=0;m<8;m++){
+    const g=mod.map((row,r)=>row.map((v,c)=>fn[r][c]?v:(maskCond(m,r,c)?v^1:v)));
+    writeFormat(g,m);
+    const sc=scoreGrid(g);
+    if(sc<bestScore){bestScore=sc;best=g;}
+  }
+  return best;
+}
+
+function qrSvgHTML(text){
+  const grid=qrEncodeMatrix(text);
+  if(!grid)return '<div class="auth-qr-fallback">无法生成二维码，请直接复制下方密钥</div>';
+  const q=4,n=grid.length,dim=n+q*2;
+  let path='';
+  for(let r=0;r<n;r++){
+    for(let c=0;c<n;c++){
+      if(grid[r][c])path+=`M${c+q} ${r+q}h1v1h-1z`;
+    }
+  }
+  return `<svg class="auth-qr-svg" viewBox="0 0 ${dim} ${dim}" role="img" aria-label="TOTP 验证器二维码" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path d="${path}" fill="#111111"/></svg>`;
+}
+
+function resetAuthUI(){
+  authData=null;pendingTotpChallenge='';totpRecoveryMode=false;
+  if($('#authSecurityBody'))$('#authSecurityBody').replaceChildren();
+  if($('#authSummaryBadges'))$('#authSummaryBadges').replaceChildren();
+  if($('#totpCode'))$('#totpCode').value='';
+  if($('#totpError')){$('#totpError').textContent='';$('#totpError').hidden=true;}
+}
+
+function applyLoginAuthMeta(){
+  const pwGroup=$('#loginPasswordGroup'),pkBox=$('#loginPasskeyBox');
+  const pkDiv=$('#loginPasskeyDivider'),pkBtn=$('#passkeyLoginBtn'),pkNote=$('#loginPasskeyOnlyNote');
+  if(!pwGroup||!pkBox)return;
+  const showPk=!!authMeta.passkeyEnabled;
+  const showPw=authMeta.passwordEnabled!==false||!showPk;
+  pwGroup.hidden=!showPw;
+  pkBox.hidden=!showPk;
+  if(pkDiv)pkDiv.hidden=!showPw;
+  if(pkNote)pkNote.hidden=showPw;
+  if(pkBtn)pkBtn.classList.toggle('is-primary',!showPw);
+}
+
+async function loadAuthMeta(){
+  try{
+    const r=await fetch('/gate/auth/meta',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+    if(r.ok){
+      const m=await r.json();
+      if(m&&typeof m==='object'){
+        authMeta={
+          passkeyEnabled:!!m.passkeyEnabled,
+          passwordEnabled:m.passwordEnabled!==false,
+          totpEnabled:!!m.totpEnabled,
+        };
+      }
+    }
+  }catch{}
+  applyLoginAuthMeta();
+}
+
+function syncTotpFormMode(){
+  const input=$('#totpCode'),prompt=$('#totpPrompt'),toggle=$('#totpToggleMode');
+  if(!input)return;
+  if(totpRecoveryMode){
+    input.value='';
+    input.inputMode='text';
+    input.autocomplete='off';
+    input.placeholder='例如 ABCDE-FGHIJ';
+    if(prompt)prompt.textContent='请输入 10 位一次性恢复码（使用后立即失效）';
+    if(toggle)toggle.textContent='改用 6 位动态码';
+  }else{
+    input.value='';
+    input.inputMode='numeric';
+    input.autocomplete='one-time-code';
+    input.placeholder='输入 6 位动态码';
+    if(prompt)prompt.textContent='请输入验证器中的 6 位动态码';
+    if(toggle)toggle.textContent='改用一次性恢复码';
+  }
+  input.focus();
+}
+
+function showTotpStep(challenge){
+  pendingTotpChallenge=challenge;
+  totpRecoveryMode=false;
+  $('#login').hidden=true;
+  $('#totpForm').hidden=false;
+  $('#totpError').hidden=true;
+  syncTotpFormMode();
+}
+
+async function startPasskeyLogin(){
+  const btn=$('#passkeyLoginBtn');
+  if(!btn||btn.disabled)return;
+  $('#error').hidden=true;
+  if(!window.PublicKeyCredential||!navigator.credentials?.get){
+    $('#error').textContent='当前浏览器或连接环境不支持通行密钥（需 HTTPS 或 localhost）';
+    $('#error').hidden=false;
+    return;
+  }
+  btn.disabled=true;
+  try{
+    const optRes=await fetch('/gate/auth/passkey/login/options',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(8000)});
+    const opts=await optRes.json().catch(()=>({}));
+    if(!optRes.ok)throw Error(opts.error||'无法获取通行密钥登录挑战');
+    const pubKey={
+      challenge:b64uToBytes(opts.challenge),
+      rpId:opts.rpId,
+      timeout:opts.timeout||120000,
+      userVerification:opts.userVerification||'preferred',
+      allowCredentials:(opts.allowCredentials||[]).map(c=>({
+        type:c.type||'public-key',
+        id:b64uToBytes(c.id),
+        ...(c.transports?.length?{transports:c.transports}:{}),
+      })),
+    };
+    const cred=await navigator.credentials.get({publicKey:pubKey});
+    if(!cred)throw Error('未返回通行密钥凭据');
+    const payload={
+      id:cred.id,
+      rawId:bytesToB64u(cred.rawId),
+      type:cred.type,
+      response:{
+        clientDataJSON:bytesToB64u(cred.response.clientDataJSON),
+        authenticatorData:bytesToB64u(cred.response.authenticatorData),
+        signature:bytesToB64u(cred.response.signature),
+        userHandle:cred.response.userHandle?bytesToB64u(cred.response.userHandle):null,
+      },
+    };
+    const verRes=await fetch('/gate/auth/passkey/login/verify',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload),
+      cache:'no-store',
+      signal:AbortSignal.timeout(8000),
+    });
+    const verBody=await verRes.json().catch(()=>({}));
+    if(!verRes.ok){
+      const msg=verRes.status===429?'尝试过多，请稍后再试':(verBody.error||'通行密钥验证失败');
+      throw Error(msg);
+    }
+    await poll();
+  }catch(err){
+    const cancelled=err?.name==='AbortError'||err?.name==='NotAllowedError';
+    $('#error').textContent=cancelled?'已取消通行密钥验证':(err?.message||'通行密钥登录失败');
+    $('#error').hidden=false;
+  }finally{
+    btn.disabled=false;
+  }
+}
+
+async function authApi(path,body){
+  const opts=body!==undefined
+    ?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}
+    :{};
+  const r=await fetch('/gate/auth'+(path?'/'+path:''),{...opts,cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(r.status===401){login('登录已过期');throw Error('登录已过期');}
+  const json=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(json.error||(r.status===429?'尝试过多，请稍后再试':'操作失败，请稍后重试'));
+  return json;
+}
+
+async function loadAuthSettings(){
+  if(!data||data.readOnly)return;
+  try{
+    const res=await authApi('');
+    if(!data||data.readOnly)return;
+    authData=res;
+    renderAuthSecurity();
+    if(pendingRecoveryNotice!=null){
+      toast(`已使用一次性恢复码登录，剩余 ${pendingRecoveryNotice} 个恢复码`);
+      pendingRecoveryNotice=null;
+    }
+  }catch(e){
+    const box=$('#authSecurityBody');
+    if(box&&data&&!data.readOnly){
+      box.innerHTML=`<p class="sub-muted">无法读取认证配置：${esc(e.message)}</p>`;
+    }
+  }
+}
+
+function fmtAuthDate(ts){
+  if(!ts)return '尚未使用';
+  const d=new Date(ts*1000);
+  const pad=n=>String(n).padStart(2,'0');
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function renderAuthSecurity(){
+  const card=$('#authSecurityCard'),body=$('#authSecurityBody'),badges=$('#authSummaryBadges');
+  if(!card||!body||!data||data.readOnly)return;
+  card.hidden=false;
+  if(!authData){
+    body.innerHTML='<p class="sub-muted">正在加载安全认证状态…</p>';
+    return;
+  }
+  const pks=authData.passkeys||[];
+  const totp=authData.totp||{enabled:false,enabledAt:null,recoveryRemaining:0};
+  const policy=authData.policy||{passwordDisabled:false,canDisablePassword:false};
+  if(badges){
+    badges.innerHTML=`
+      <span class="sub-status ${pks.length?'ok':''}"><span class="sub-dot ${pks.length?'ok':'muted'}"></span>${pks.length?`Passkey · ${pks.length} 把`:'Passkey 未启用'}</span>
+      <span class="sub-status ${totp.enabled?'ok':''}"><span class="sub-dot ${totp.enabled?'ok':'muted'}"></span>${totp.enabled?'TOTP 2FA 已开启':'TOTP 2FA 未开启'}</span>`;
+  }
+  const pkRows=pks.length
+    ?`<ul class="auth-pk-list">${pks.map(pk=>`
+      <li class="auth-pk-row">
+        <div class="auth-pk-info">
+          <div class="auth-pk-name-line">
+            <strong>${esc(pk.name)}</strong>
+            <span class="auth-alg-badge">${esc(pk.algLabel||'ES256')}</span>
+          </div>
+          <div class="auth-pk-meta">创建于 ${esc(fmtAuthDate(pk.createdAt))} · 最近使用 ${esc(fmtAuthDate(pk.lastUsedAt))}</div>
+        </div>
+        <button type="button" class="sub-btn-text danger auth-pk-del" data-pk-remove="${esc(pk.id)}">删除</button>
+      </li>`).join('')}</ul>`
+    :'<div class="auth-empty">暂未注册通行密钥。注册后可在登录页直接拉起 Bitwarden / 钥匙串一键免密登录。</div>';
+
+  const totpBody=totp.enabled
+    ?`<div class="auth-totp-active">
+        <div class="auth-kv"><span>开启时间</span><strong>${esc(fmtAuthDate(totp.enabledAt))}</strong></div>
+        <div class="auth-kv"><span>剩余一次性恢复码</span><strong>${totp.recoveryRemaining} / 8</strong></div>
+      </div>
+      <div class="auth-panel-actions">
+        <button type="button" id="authDisableTotp" class="sub-btn-ghost danger">关闭验证器 2FA</button>
+      </div>`
+    :`<div class="auth-empty">密码登录时追加 6 位动态验证码（RFC 6238），本地离线生成二维码，兼容 Bitwarden 内置验证器与各类 TOTP 应用。</div>
+      <div class="auth-panel-actions">
+        <button type="button" id="authEnableTotp" class="sub-btn-primary">开启验证器 2FA</button>
+      </div>`;
+
+  body.innerHTML=`
+    <div class="auth-panel">
+      <div class="auth-panel-head">
+        <div>
+          <h3>通行密钥 (Passkey)</h3>
+          <p class="sub-muted">Bitwarden Passkey · Apple 钥匙串 · 1Password · YubiKey</p>
+        </div>
+        <button type="button" id="authAddPasskey" class="sub-btn-primary">＋ 注册通行密钥</button>
+      </div>
+      ${pkRows}
+      <div class="auth-policy-row">
+        <div class="auth-policy-copy">
+          <strong>仅允许通行密钥登录</strong>
+          <p class="sub-muted">${policy.canDisablePassword?'关闭密码入口，仅通过已注册通行密钥进入控制台':'请先至少注册 1 把通行密钥后再启用'}</p>
+        </div>
+        <div id="authPasswordPolicy" class="sub-seg" role="radiogroup" aria-label="密码登录策略">
+          <button type="button" role="radio" data-pw-disabled="false" aria-checked="${String(!policy.passwordDisabled)}">允许密码</button>
+          <button type="button" role="radio" data-pw-disabled="true" aria-checked="${String(policy.passwordDisabled)}" ${policy.canDisablePassword?'':'disabled'}>仅 Passkey</button>
+        </div>
+      </div>
+    </div>
+    <div class="auth-panel">
+      <div class="auth-panel-head">
+        <div>
+          <h3>验证器 2FA (TOTP)</h3>
+          <p class="sub-muted">6 位动态码 · SHA-1 · 30 秒周期 · 一次性恢复码</p>
+        </div>
+        <span class="sub-status ${totp.enabled?'ok':''}"><span class="sub-dot ${totp.enabled?'ok':'muted'}"></span>${totp.enabled?'已保护':'未开启'}</span>
+      </div>
+      ${totpBody}
+    </div>`;
+}
+
+function openPasskeyRegisterModal(){
+  const count=(authData?.passkeys||[]).length;
+  openDialog('sub-modal','注册通行密钥 (Passkey)',`<form id="authForm" data-auth-mode="pk-register" autocomplete="off">
+    <div class="sub-fields">
+      <label>密钥备注名称
+        <input name="name" maxlength="48" placeholder="例如 Bitwarden · MacBook / iCloud 钥匙串" value="${esc('通行密钥 #'+(count+1))}">
+        <span class="sub-field-note">点击「开始注册」后将拉起浏览器或 Bitwarden 通行密钥保存弹窗，服务端仅保存公钥。</span>
+      </label>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions">
+      <div class="sub-modal-right">
+        <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+        <button type="submit" id="authSaveBtn" class="sub-btn-primary">开始注册</button>
+      </div>
+    </div>
+  </form>`);
+}
+
+async function openTotpSetupModal(){
+  if(authBusy)return;
+  authBusy=true;
+  try{
+    const setup=await authApi('totp/setup',{});
+    const grouped=String(setup.secret||'').replace(/(.{4})/g,'$1 ').trim();
+    openDialog('sub-modal','开启验证器 2FA (TOTP)',`<form id="authForm" data-auth-mode="totp-confirm" autocomplete="off">
+      <div class="sub-fields">
+        <div class="auth-qr-stage">
+          <div class="auth-qr-box">${qrSvgHTML(setup.otpauthUri)}</div>
+          <div class="auth-qr-meta">
+            <p class="sub-muted">使用 Bitwarden 内置验证器或其他 TOTP 应用扫描左侧离线二维码，或直接复制下方 Base32 密钥粘贴到「验证器密钥」字段。</p>
+            <div class="auth-secret-row">
+              <code class="auth-secret-code">${esc(grouped)}</code>
+              <button type="button" id="authCopyTotpSecret" class="sub-btn-ghost" data-copy-val="${esc(setup.secret)}">复制密钥</button>
+            </div>
+          </div>
+        </div>
+        <label>输入验证器显示的 6 位动态码以激活
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="10" placeholder="000000">
+        </label>
+      </div>
+      <p id="notice" role="alert" hidden></p>
+      <div class="sub-modal-actions">
+        <div class="sub-modal-right">
+          <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+          <button type="submit" id="authSaveBtn" class="sub-btn-primary">验证并激活</button>
+        </div>
+      </div>
+    </form>`);
+  }catch(e){toast(e.message);}
+  finally{authBusy=false;}
+}
+
+function openRecoveryCodesModal(codes){
+  const text=(codes||[]).join('\n');
+  openDialog('sub-modal','保存一次性恢复码',`<div class="sub-fields">
+    <p>验证器 2FA 已激活。以下 <strong>${codes.length} 个一次性恢复码</strong> 仅展示这一次，服务端仅保留加盐哈希，请立即妥善保存至 Bitwarden 或离线介质：</p>
+    <div class="auth-recovery-grid">${codes.map(c=>`<code>${esc(c)}</code>`).join('')}</div>
+    <p class="sub-field-note">若遗失验证器设备，可使用任意一个恢复码完成登录（每个仅有效一次）。</p>
+  </div>
+  <div class="sub-modal-actions">
+    <button type="button" id="authCopyRecovery" class="sub-btn-ghost" data-copy-val="${esc(text)}">复制全部恢复码</button>
+    <div class="sub-modal-right">
+      <button type="button" data-done class="sub-btn-primary">我已妥善保存</button>
+    </div>
+  </div>`);
+}
+
+function openTotpDisableModal(){
+  openDialog('sub-modal','关闭验证器 2FA',`<form id="authForm" data-auth-mode="totp-disable" autocomplete="off">
+    <div class="sub-fields">
+      <p class="sub-muted">为防止误操作，请验证当前访问密码 <strong>或</strong> 输入当前 6 位动态码 / 恢复码（二选一即可）：</p>
+      <label>当前访问密码（可选）
+        <input type="password" name="password" autocomplete="current-password" maxlength="128" placeholder="输入访问密码">
+      </label>
+      <label>或 6 位动态码 / 恢复码（可选）
+        <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="000000">
+      </label>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions">
+      <div class="sub-modal-right">
+        <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+        <button type="submit" id="authSaveBtn" class="danger">确认关闭 2FA</button>
+      </div>
+    </div>
+  </form>`);
+}
+
+async function copyAuthText(text,okMsg){
+  if(!text)return;
+  if(navigator.clipboard?.writeText){
+    try{
+      await navigator.clipboard.writeText(text);
+      toast(okMsg);
+      return;
+    }catch{}
+  }
+  toast('浏览器未授予剪贴板权限，请手动选中复制');
+}
+
+async function submitAuthForm(e){
+  if(authBusy)return;
+  const f=e.target,mode=f.dataset.authMode,fd=new FormData(f);
+  const btn=$('#authSaveBtn');
+  authBusy=true;
+  if(btn)btn.disabled=true;
+  if($('#notice'))$('#notice').hidden=true;
+  try{
+    if(mode==='pk-register'){
+      if(!window.PublicKeyCredential||!navigator.credentials?.create){
+        throw Error('当前浏览器或连接环境不支持通行密钥注册（需 HTTPS 或 localhost）');
+      }
+      const name=String(fd.get('name')||'').trim();
+      const opts=await authApi('passkey/register/options',{});
+      const pubKey={
+        challenge:b64uToBytes(opts.challenge),
+        rp:opts.rp,
+        user:{...opts.user,id:b64uToBytes(opts.user.id)},
+        pubKeyCredParams:opts.pubKeyCredParams,
+        timeout:opts.timeout||120000,
+        attestation:opts.attestation||'none',
+        authenticatorSelection:opts.authenticatorSelection,
+        excludeCredentials:(opts.excludeCredentials||[]).map(c=>({
+          type:c.type||'public-key',
+          id:b64uToBytes(c.id),
+          ...(c.transports?.length?{transports:c.transports}:{}),
+        })),
+      };
+      let cred;
+      try{
+        cred=await navigator.credentials.create({publicKey:pubKey});
+      }catch(werr){
+        if(werr?.name==='InvalidStateError')throw Error('该设备或密码管理器中已存在此站点的通行密钥');
+        if(werr?.name==='AbortError'||werr?.name==='NotAllowedError')throw Error('已取消通行密钥注册');
+        throw Error(werr?.message||'通行密钥创建失败');
+      }
+      if(!cred)throw Error('未收到通行密钥注册响应');
+      const transports=typeof cred.response.getTransports==='function'?cred.response.getTransports():[];
+      authData=await authApi('passkey/register/verify',{
+        name,
+        credential:{
+          id:cred.id,
+          rawId:bytesToB64u(cred.rawId),
+          type:cred.type,
+          response:{
+            clientDataJSON:bytesToB64u(cred.response.clientDataJSON),
+            attestationObject:bytesToB64u(cred.response.attestationObject),
+            transports,
+          },
+        },
+      });
+      modal.close();renderAuthSecurity();toast('通行密钥已注册');
+    }else if(mode==='totp-confirm'){
+      const code=String(fd.get('code')||'').trim();
+      const res=await authApi('totp/confirm',{code});
+      const recovery=res.recoveryCodes||[];
+      authData=res;
+      renderAuthSecurity();
+      openRecoveryCodesModal(recovery);
+    }else if(mode==='totp-disable'){
+      const password=String(fd.get('password')||'');
+      const code=String(fd.get('code')||'').trim();
+      if(!password&&!code)throw Error('请输入当前访问密码或动态码');
+      authData=await authApi('totp/disable',{password,code});
+      modal.close();renderAuthSecurity();toast('已关闭验证器 2FA');
+    }
+  }catch(err){warn(err.message);}
+  finally{authBusy=false;if(btn)btn.disabled=false;}
+}
+
+if($('#passkeyLoginBtn'))$('#passkeyLoginBtn').onclick=startPasskeyLogin;
+if($('#totpToggleMode'))$('#totpToggleMode').onclick=()=>{
+  totpRecoveryMode=!totpRecoveryMode;
+  $('#totpError').hidden=true;
+  syncTotpFormMode();
+};
+if($('#totpBackBtn'))$('#totpBackBtn').onclick=()=>{
+  pendingTotpChallenge='';
+  totpRecoveryMode=false;
+  $('#totpForm').hidden=true;
+  $('#login').hidden=false;
+  $('#totpError').hidden=true;
+  $('#error').hidden=true;
+  if($('#password'))$('#password').focus();
+};
+if($('#totpForm'))$('#totpForm').onsubmit=async e=>{
+  e.preventDefault();
+  const btn=$('#totpSubmit');
+  if(!btn||btn.disabled)return;
+  btn.disabled=true;$('#totpError').hidden=true;
+  try{
+    const r=await fetch('/gate/auth/totp/verify',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({challenge:pendingTotpChallenge,code:$('#totpCode').value.trim()}),
+      cache:'no-store',
+      signal:AbortSignal.timeout(8000),
+    });
+    const res=await r.json().catch(()=>({}));
+    if(!r.ok){
+      const msg=r.status===429?'尝试过多，请稍后再试':(res.error||'验证码不正确');
+      $('#totpError').textContent=msg;
+      $('#totpError').hidden=false;
+      $('#totpCode').select();
+      return;
+    }
+    pendingTotpChallenge='';
+    if(res.usedRecoveryCode)pendingRecoveryNotice=res.recoveryRemaining;
+    $('#totpCode').value='';
+    $('#totpForm').hidden=true;
+    await poll();
+    if(pendingRecoveryNotice!=null){
+      toast(`已使用一次性恢复码登录，剩余 ${pendingRecoveryNotice} 个恢复码`);
+      pendingRecoveryNotice=null;
+    }
+  }catch{
+    $('#totpError').textContent='连接失败，请稍后重试';
+    $('#totpError').hidden=false;
+  }finally{btn.disabled=false;}
+};
+if($('#authSecurityBody'))$('#authSecurityBody').onclick=async e=>{
+  const b=e.target.closest('button');
+  if(!b||authBusy)return;
+  if(b.id==='authAddPasskey')return openPasskeyRegisterModal();
+  if(b.id==='authEnableTotp')return openTotpSetupModal();
+  if(b.id==='authDisableTotp')return openTotpDisableModal();
+  if(b.dataset.pkRemove){
+    const pk=(authData?.passkeys||[]).find(x=>x.id===b.dataset.pkRemove);
+    if(!pk)return;
+    openSubConfirm(
+      '删除通行密钥',
+      `确认删除通行密钥「${esc(pk.name)}」？删除后该密钥将无法用于免密登录。`,
+      '确认删除',
+      async()=>{
+        authData=await authApi('passkey/remove',{id:pk.id,confirm:true});
+        renderAuthSecurity();toast('已删除通行密钥');
+      }
+    );
+  }else if(b.dataset.pwDisabled!==undefined){
+    const nextDisabled=b.dataset.pwDisabled==='true';
+    if(authData?.policy?.passwordDisabled===nextDisabled)return;
+    if(nextDisabled){
+      openSubConfirm(
+        '启用仅通行密钥登录',
+        '开启后将关闭密码登录入口，仅能通过已注册的通行密钥登录。建议至少注册 2 把备用密钥；若不慎锁死，可在服务端设置环境变量 <code>MONITOR_AUTH_RESET=1</code> 重启恢复。',
+        '确认关闭密码登录',
+        async()=>{
+          authData=await authApi('policy',{passwordDisabled:true});
+          renderAuthSecurity();toast('已开启仅通行密钥登录');
+        }
+      );
+    }else{
+      authBusy=true;
+      try{
+        authData=await authApi('policy',{passwordDisabled:false});
+        renderAuthSecurity();toast('已恢复密码登录入口');
+      }catch(err){toast(err.message);}
+      finally{authBusy=false;}
+    }
+  }
+};
+
 registerSW();
 poll();

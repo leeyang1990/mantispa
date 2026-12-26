@@ -78,7 +78,8 @@ Mantispa 面向所有标准 Linux VPS 与多协议节点设计，无论你的机
 | **下游设备监控与可选 Block 拦截** | 安全解析可信反向代理 / Cloudflare Tunnel 真实下游 IP（不可信直连默认忽略伪造转发头），按订阅实时统计 24h / 7d 活跃去重设备数与累计拉取频次（独立落盘至 `state/sub_telemetry.json`，不触碰密钥库）；每条订阅支持独立配置 **24h 设备上限 + 仅预警 / 超限自动拦截 (`403`)** 以及**单设备一键 Block / 解封**，既防链接泄露滥用又不误伤已有活跃设备。 |
 | **10 套整页级内置主题** | 不仅是换色，而是完整重塑布局、排版与交互语言：<br>• **旗舰主题（3 套）**：**液态玻璃（`glass`，默认）**、**暗夜曜石（`obsidian`，左侧导览栏）**、**瑞士精密（`swiss`，建筑网格线条）**<br>• **经典主题（7 套）**：卡片、真实终端、ASCII、活动监视器、机房监控墙、电子墨水、复古掌机 |
 | **移动端适配 & PWA 桌面安装** | 手机端（375–430px）自动切换悬浮磨砂底部 Dock 与底部抽屉，零横向溢出；内置标准 Web App Manifest、高清无元数据 PNG 图标与零缓存敏感数据的极简 Service Worker，支持 **Android Chrome 安装应用**与 **iOS / iPadOS 添加到主屏幕**全屏独立运行，状态栏 `theme-color` 随 10 套主题自动同步。 |
-| **纵深安全隔离** | 单密码强会话（`HttpOnly; SameSite=Strict`，HTTPS 反向代理下自动启用 `__Secure-` + `Secure`）、`Host`/`Origin` CSRF 防护、只读根文件系统、非 root 运行（`UID 99 / GID 100`）、`0600` 独立订阅密钥库、`/sub/<token>` 恒定时间比对与 `Cache-Control: no-store` 防泄露。 |
+| **Passkey 通行密钥 + TOTP 2FA + HSTS** | 零第三方依赖内置标准 **W3C WebAuthn Passkey**（支持 `ES256` / `RS256` 真公钥验签，原生兼容 Bitwarden Passkey、Apple 钥匙串、1Password 与 YubiKey，免密一键登录并可选「仅允许通行密钥登录」）与 **RFC 6238 6 位 TOTP 动态码**（纯本地前端离线 SVG 二维码零外联、防重放步长记录、8 个一次性 PBKDF2 恢复码），HTTPS 反向代理下自动补齐 `Strict-Transport-Security`（HSTS）响应头，并支持 `MONITOR_AUTH_RESET=1` 防误锁紧急恢复。 |
+| **纵深安全隔离** | 强会话（`HttpOnly; SameSite=Strict`，HTTPS 反向代理下自动启用 `__Secure-` + `Secure` + HSTS）、按真实客户端 IP 实施登录/Passkey/TOTP 统一防爆破限流（`429`）、`Host`/`Origin` CSRF 防护、只读根文件系统、非 root 运行（`UID 99 / GID 100`）、`0600` 独立认证库（`auth_vault.json`）与订阅密钥库（`subs_vault.json`）、`/sub/<token>` 恒定时间比对与 `Cache-Control: no-store` 防泄露。 |
 
 ---
 
@@ -220,10 +221,11 @@ monitor.example.com {
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `MONITOR_CONFIG` | `/private`（容器内） | 只读私有配置目录（仅需 `password`），目录 `0700`、文件 `0600` |
-| `MONITOR_STATE` | `/state`（容器内） | 持久化状态目录（`status.json`、`subs_vault.json`、`sub_telemetry.json`），权限 `0700` |
+| `MONITOR_STATE` | `/state`（容器内） | 持久化状态目录（`status.json`、`subs_vault.json`、`sub_telemetry.json`、`auth_vault.json`），权限 `0700` |
 | `MONITOR_INGEST_URL` | `http://127.0.0.1:8080` | 探针上报与订阅导出链接的公开根地址（公网部署须为 `https://`） |
 | `MONITOR_PROXY` | `CaddyV2` | `nas_server.py` 模式下唯一允许连接后端的反向代理容器名/主机 |
-| `MONITOR_TRUST_PROXY` | `0` | 设为 `1` 时读取反向代理覆写的 `X-Real-IP` 用于限流 |
+| `MONITOR_TRUST_PROXY` | `0` | 设为 `1` 时读取可信反向代理转发的真实客户端 IP（`CF-Connecting-IP` / `X-Forwarded-For` / `X-Real-IP`）用于限流与设备统计 |
+| `MONITOR_AUTH_RESET` | `0` | 紧急恢复开关：设为 `1` 启动一次可恢复密码登录并关闭 TOTP 2FA（恢复后请立即移除） |
 | `MONITOR_SUB_ALLOW_LOCAL` | `0` | 仅本地自动化测试用；设为 `1` 时允许上游订阅访问回环地址 |
 
 ### 升级与回滚
@@ -237,8 +239,8 @@ monitor.example.com {
 
 | 层级 | 设计实现 |
 | --- | --- |
-| **持久化与权限边界** | 监控状态位于 `state/status.json`，节点凭证与订阅 Token 隔离存储于 `state/subs_vault.json`，下游设备遥测独立存储于 `state/sub_telemetry.json`（均 `0600` 原子写入，目录 `0700`）；前端 DOM、`/gate/status`、`/sub/*` 与 `GET /gate/subs` 永不回传明文密码、UUID 或完整 Token。 |
-| **管理端认证与防 CSRF** | 单密码 SHA-256 恒定时间校验 + 登录失败限流（`429`）；会话 Cookie 严格设置 `HttpOnly; SameSite=Strict`（HTTPS 下启用 `__Secure-` + `Secure`）；所有写操作校验 `Host` 与 `Origin`；严格 CSP（`default-src 'none'`）。 |
+| **持久化与权限边界** | 监控状态位于 `state/status.json`，节点凭证与订阅 Token 隔离存储于 `state/subs_vault.json`，下游设备遥测存储于 `state/sub_telemetry.json`，Passkey 公钥与 TOTP 配置隔离存储于 `state/auth_vault.json`（均 `0600` 原子写入，目录 `0700`）；未启用 Passkey/TOTP 时不生成 `auth_vault.json`，老部署无缝兼容；前端 DOM、`/gate/auth/meta`、`/gate/status`、`/sub/*` 与 `GET /gate/subs` 永不回传明文密码、UUID、TOTP 密钥或完整 Token。 |
+| **管理端认证与防 CSRF** | 支持单密码、Passkey（W3C WebAuthn Level 2：`ES256`/`RS256` 纯标准库公钥验签、120s 一次性挑战、`origin`/`rpIdHash`/`UP`/`signCount` 严格校验）与 RFC 6238 TOTP 2FA（防重放 + PBKDF2 一次性恢复码）；密码/Passkey/TOTP 统一按真实客户端 IP 限流防爆破（`429`）；会话 Cookie 严格设置 `HttpOnly; SameSite=Strict`（HTTPS 下启用 `__Secure-` + `Secure` + `Strict-Transport-Security` HSTS）；所有写操作校验 `Host` 与 `Origin`；严格 CSP（`default-src 'none'`，TOTP 二维码纯前端本地生成 SVG 零外联）。 |
 | **订阅端点安全** | 每个订阅拥有独立 32 字节高熵 Token，采用 `secrets.compare_digest` 恒定时间比对、错误尝试限流 `429` 与 `Cache-Control: no-store`，支持一键刷新轮换 Token 且可单独停用。 |
 | **出站防护与反注入** | 上游订阅默认仅允许公网 `https://` 并直连已解析校验的公网 IP（防 DNS 重绑定与 SSRF，单次上限 1 MiB）；严格防御 YAML、Surge INI 与控制字符注入。 |
 | **PWA 隐私边界** | Service Worker 仅接管应用壳可安装性，明确旁路 `/gate/*`、`/sub/*`、`/probe/*` 且不调用 `CacheStorage` 缓存任何敏感数据；Manifest 与 4 套 PNG 图标开放无登录读取以便系统安装器校验。 |

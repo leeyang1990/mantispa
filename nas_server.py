@@ -20,6 +20,15 @@ class SiteHandler(server.Handler):
     def trust_proxy(self):
         return bool(getattr(self, '_proxy_verified', False)) or super().trust_proxy()
 
+    def is_https(self):
+        return True
+
+    def expected_origin(self):
+        return ORIGIN
+
+    def expected_rp_id(self):
+        return urlsplit(ORIGIN).hostname or ''
+
     def parse_request(self):
         self._proxy_verified = False
         if not super().parse_request():
