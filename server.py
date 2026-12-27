@@ -1,4 +1,5 @@
 """Loopback preview or a container with a loopback-only published port."""
+import hashlib
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -30,14 +31,30 @@ FILES = {
     '/icon-maskable-512.png': ('icon-maskable-512.png', 'image/png'),
     '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
 }
-PWA_PUBLIC_PATHS = frozenset({
-    '/manifest.webmanifest',
-    '/sw.js',
+PWA_ICON_PATHS = frozenset({
     '/icon-192.png',
     '/icon-512.png',
     '/icon-maskable-512.png',
     '/apple-touch-icon.png',
 })
+PWA_PUBLIC_PATHS = frozenset({
+    '/manifest.webmanifest',
+    '/sw.js',
+    *PWA_ICON_PATHS,
+})
+
+
+def is_pwa_public_path(raw_path):
+    if raw_path in PWA_PUBLIC_PATHS:
+        return True
+    return urlsplit(raw_path).path in PWA_ICON_PATHS
+
+
+def _static_file_key(raw_path):
+    if raw_path in FILES:
+        return raw_path
+    path = urlsplit(raw_path).path
+    return path if path in PWA_ICON_PATHS else None
 COOKIE = 'vm_gate_8080'
 _SUBS_INIT_LOCK = threading.Lock()
 _AUTH_INIT_LOCK = threading.Lock()
@@ -66,11 +83,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, status, obj=None, mime='application/json', cookie=None,
               cache_control='private, no-store', extra_headers=None):
-        body = obj if isinstance(obj, bytes) else json.dumps(obj or {}).encode()
+        body = b'' if status == 304 else (obj if isinstance(obj, bytes) else json.dumps(obj or {}).encode())
         self.send_response(status)
-        content_type = mime if mime.startswith('image/') else mime+'; charset=utf-8'
-        self.send_header('Content-Type', content_type)
-        self.send_header('Content-Length', str(len(body)))
+        if status != 304:
+            content_type = mime if mime.startswith('image/') else mime+'; charset=utf-8'
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
         self.send_header('Connection', 'close')
         self.send_header('Cache-Control', cache_control)
         self.send_header('Referrer-Policy', 'no-referrer')
@@ -91,7 +109,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', f'{COOKIE}={cookie}; Path=/gate/; '
                              f'Max-Age={age}; HttpOnly; SameSite=Strict')
         self.end_headers()
-        self.wfile.write(body)
+        if status != 304 and body:
+            self.wfile.write(body)
 
     def allowed(self):
         host = self.headers.get('Host')
@@ -103,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
             return origin == 'http://'+host
         return (self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin')
                 or self.path == '/'
-                or self.path in PWA_PUBLIC_PATHS)
+                or is_pwa_public_path(self.path))
 
     def token(self):
         c = SimpleCookie(self.headers.get('Cookie',''))
@@ -290,7 +309,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Disposition', f'inline; filename="{filename}"')
             self.send_header('Profile-Update-Interval', '1')
         self.end_headers()
-        self.wfile.write(body)
+        if status != 304 and body:
+            self.wfile.write(body)
 
     def do_GET(self):
         if not self.drain_get_chunked_if_present():
@@ -318,18 +338,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_sub(status, body, mime, filename)
         if not self.allowed():
             return self.reply(403)
-        if self.path in FILES:
-            name, mime = FILES[self.path]
+        file_key = _static_file_key(self.path)
+        if file_key is not None:
+            name, mime = FILES[file_key]
+            data = (STATIC/name).read_bytes()
             cache_control = 'private, no-store'
             extra_headers = None
-            if self.path == '/manifest.webmanifest':
+            if file_key == '/manifest.webmanifest':
                 cache_control = 'no-cache'
-            elif self.path == '/sw.js':
+            elif file_key == '/sw.js':
                 cache_control = 'no-cache'
                 extra_headers = {'Service-Worker-Allowed': '/'}
             elif mime.startswith('image/'):
-                cache_control = 'public, max-age=86400'
-            return self.reply(200, (STATIC/name).read_bytes(), mime,
+                etag = f'"{hashlib.sha256(data).hexdigest()[:16]}"'
+                cache_control = 'public, no-cache'
+                extra_headers = {'ETag': etag}
+                inm = self.headers.get('If-None-Match', '')
+                tags = [t.strip() for t in inm.split(',') if t.strip()]
+                if '*' in tags or etag in tags or f'W/{etag}' in tags:
+                    return self.reply(304, b'', mime,
+                                      cache_control=cache_control, extra_headers=extra_headers)
+            return self.reply(200, data, mime,
                               cache_control=cache_control, extra_headers=extra_headers)
         if self.path == '/gate/auth/meta':
             try:

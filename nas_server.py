@@ -261,7 +261,7 @@ class SiteHandler(server.Handler):
         sfs = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
         return (sfs in ('', 'none', 'same-origin')
                 or self.path == '/'
-                or self.path in server.PWA_PUBLIC_PATHS)
+                or server.is_pwa_public_path(self.path))
 
 
 if __name__ == '__main__':

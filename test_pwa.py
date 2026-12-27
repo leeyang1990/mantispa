@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 import access
 import enrollment
@@ -66,7 +67,7 @@ class PwaAssetTests(unittest.TestCase):
         self.assertRegex(manifest['background_color'], r'^#[0-9a-fA-F]{6}$')
         self.assertRegex(manifest['theme_color'], r'^#[0-9a-fA-F]{6}$')
 
-        icons = {item['src']: item for item in manifest['icons']}
+        icons = {urlsplit(item['src']).path: item for item in manifest['icons']}
         self.assertIn('/icon-192.png', icons)
         self.assertIn('/icon-512.png', icons)
         self.assertIn('/icon-maskable-512.png', icons)
@@ -78,7 +79,7 @@ class PwaAssetTests(unittest.TestCase):
         self.assertEqual(icons['/icon-maskable-512.png']['purpose'], 'maskable')
         for item in manifest['icons']:
             self.assertEqual(item['type'], 'image/png')
-            self.assertTrue((STATIC / item['src'].lstrip('/')).is_file())
+            self.assertTrue((STATIC / urlsplit(item['src']).path.lstrip('/')).is_file())
 
     def test_png_headers_dimensions_and_clean_metadata(self):
         for filename, expected_size in EXPECTED_ICONS.items():
@@ -89,6 +90,7 @@ class PwaAssetTests(unittest.TestCase):
                 self.assertEqual(chunks[0], b'IHDR')
                 self.assertEqual(chunks[-1], b'IEND')
                 self.assertFalse(set(chunks) & FORBIDDEN_PNG_CHUNKS)
+                self.assertTrue(set(chunks) <= {b'IHDR', b'IDAT', b'IEND'})
 
     def test_service_worker_security_policy(self):
         sw = (STATIC / 'sw.js').read_text(encoding='utf-8')
@@ -108,10 +110,10 @@ class PwaAssetTests(unittest.TestCase):
         required_snippets = (
             'viewport-fit=cover',
             'rel="manifest" href="/manifest.webmanifest"',
-            'href="/icon-192.png"',
-            'href="/icon-512.png"',
+            'href="/icon-192.png',
+            'href="/icon-512.png',
             'rel="apple-touch-icon"',
-            'href="/apple-touch-icon.png"',
+            'href="/apple-touch-icon.png',
             'name="theme-color"',
             'name="mobile-web-app-capable" content="yes"',
             'name="apple-mobile-web-app-capable" content="yes"',
@@ -183,13 +185,27 @@ class PwaHttpTests(unittest.TestCase):
         self.assertEqual(res.getheader('Service-Worker-Allowed'), '/')
         self.assertIn(b'skipWaiting', body)
 
-        # PNG icons without login cookie (even with cross-site Sec-Fetch-Site)
+        # PNG icons without login cookie (bare and cache-busted, even with cross-site Sec-Fetch-Site)
         for filename, expected_size in EXPECTED_ICONS.items():
-            res, body = self._req(port, 'GET', '/' + filename, headers={'Sec-Fetch-Site': 'cross-site'})
-            self.assertEqual(res.status, 200)
-            self.assertEqual(res.getheader('Content-Type'), 'image/png')
-            w, h, _ = parse_png(body)
-            self.assertEqual((w, h), expected_size)
+            disk_bytes = (STATIC / filename).read_bytes()
+            for req_path in ('/' + filename, '/' + filename + '?v=1.6.1'):
+                res, body = self._req(port, 'GET', req_path, headers={'Sec-Fetch-Site': 'cross-site'})
+                self.assertEqual(res.status, 200)
+                self.assertEqual(res.getheader('Content-Type'), 'image/png')
+                self.assertEqual(res.getheader('Cache-Control'), 'public, no-cache')
+                etag = res.getheader('ETag')
+                self.assertTrue(etag and etag.startswith('"') and etag.endswith('"'))
+                self.assertEqual(body, disk_bytes)
+                w, h, chunks = parse_png(body)
+                self.assertEqual((w, h), expected_size)
+                self.assertTrue(set(chunks) <= {b'IHDR', b'IDAT', b'IEND'})
+                res304, body304 = self._req(
+                    port, 'GET', req_path,
+                    headers={'Sec-Fetch-Site': 'cross-site', 'If-None-Match': etag},
+                )
+                self.assertEqual(res304.status, 304)
+                self.assertEqual(body304, b'')
+                self.assertEqual(res304.getheader('ETag'), etag)
 
         # Authenticated endpoints remain strictly protected (401 without cookie)
         for gate_path in ('/gate/status', '/gate/sources', '/gate/subs'):
@@ -236,13 +252,16 @@ class PwaHttpTests(unittest.TestCase):
             self.assertEqual(res.getheader('Service-Worker-Allowed'), '/')
 
             for filename in EXPECTED_ICONS:
-                res, body = self._req(
-                    port, 'GET', '/' + filename,
-                    headers={**proxy_headers, 'Sec-Fetch-Site': 'cross-site'},
-                )
-                self.assertEqual(res.status, 200)
-                self.assertEqual(res.getheader('Content-Type'), 'image/png')
-                self.assertTrue(body.startswith(PNG_SIG))
+                for req_path in ('/' + filename, '/' + filename + '?v=1.6.1'):
+                    res, body = self._req(
+                        port, 'GET', req_path,
+                        headers={**proxy_headers, 'Sec-Fetch-Site': 'cross-site'},
+                    )
+                    self.assertEqual(res.status, 200)
+                    self.assertEqual(res.getheader('Content-Type'), 'image/png')
+                    self.assertEqual(res.getheader('Cache-Control'), 'public, no-cache')
+                    self.assertTrue(res.getheader('ETag'))
+                    self.assertTrue(body.startswith(PNG_SIG))
 
             # /gate/* still requires session cookie (401)
             res, _ = self._req(port, 'GET', '/gate/status', headers=proxy_headers)
