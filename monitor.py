@@ -227,6 +227,88 @@ class Monitor:
             self.rebuild()
         self._notify_health()
 
+    def known_exit_ips(self):
+        """Return a pure-local {normalized_ip: service_name} map for exit translation (no network/DNS)."""
+        import ipaddress
+        found = {}
+
+        def record(raw_ip, label):
+            if not isinstance(raw_ip, str) or not label:
+                return
+            text = raw_ip.strip()
+            if not text or len(text) > 128:
+                return
+            if text.startswith('['):
+                end = text.find(']')
+                if end < 0:
+                    return
+                text = text[1:end]
+            elif text.count(':') == 1:
+                host, port = text.rsplit(':', 1)
+                if port.isdigit():
+                    text = host
+            try:
+                ip = ipaddress.ip_address(text)
+            except ValueError:
+                return
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            found.setdefault(ip.compressed, label)
+
+        def scan_ip_fields(obj, label):
+            if not isinstance(obj, dict):
+                return
+            for field in ('peer', 'ip', 'ipv4', 'ipv6', 'public_ip', 'public_ipv4', 'public_ipv6'):
+                val = obj.get(field)
+                if isinstance(val, str):
+                    record(val, label)
+            ips = obj.get('ips')
+            if isinstance(ips, (list, tuple)):
+                for item in ips:
+                    if isinstance(item, str):
+                        record(item, label)
+
+        with self.lock:
+            services = list(self.data.get('services', []))
+            agents = self.data.get('agents', {})
+            connections = self.data.get('connections', {})
+            hosts = self.data.get('hosts', {})
+            for row in services:
+                sid = row.get('id', '')
+                name = str(row.get('name') or sid).strip()
+                if not sid or not name:
+                    continue
+                profile = self.available.get(sid) or {}
+                addr = profile.get('addr')
+                if isinstance(addr, (tuple, list)) and addr:
+                    record(addr[0], name)
+                ssh = profile.get('ssh')
+                if isinstance(ssh, (tuple, list)) and ssh:
+                    record(ssh[0], name)
+                nodes = profile.get('nodes')
+                if isinstance(nodes, dict):
+                    for n_addr in nodes.values():
+                        if isinstance(n_addr, (tuple, list)) and n_addr:
+                            record(n_addr[0], name)
+                agent = agents.get(sid)
+                if isinstance(agent, dict):
+                    scan_ip_fields(agent, name)
+                    scan_ip_fields(agent.get('meta'), name)
+                conn = connections.get(sid)
+                if isinstance(conn, dict):
+                    scan_ip_fields(conn, name)
+                    tcp = conn.get('tcp')
+                    if isinstance(tcp, dict):
+                        scan_ip_fields(tcp, name)
+                    cnodes = conn.get('nodes')
+                    if isinstance(cnodes, dict):
+                        for cn in cnodes.values():
+                            scan_ip_fields(cn, name)
+                host_state = hosts.get(sid)
+                if isinstance(host_state, dict):
+                    scan_ip_fields(host_state, name)
+        return found
+
     def _notify_health(self):
         listener=self.health_listener
         if not listener:
@@ -234,6 +316,9 @@ class Monitor:
         try:
             import subscriptions
             listener(subscriptions.health_from_monitor_view(self.view()))
+            known_listener=getattr(self,'known_ips_listener',None)
+            if known_listener:
+                known_listener(self.known_exit_ips())
         except Exception:
             pass
 

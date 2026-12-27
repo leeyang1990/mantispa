@@ -26,7 +26,7 @@
 
 ## 2. 三种标准部署模式
 
-> 官方多架构镜像（`linux/amd64` + `linux/arm64`）：`leeyang1990/mantispa:latest`（生产建议锁定版本标签如 `leeyang1990/mantispa:v1.5.0`）。  
+> 官方多架构镜像（`linux/amd64` + `linux/arm64`）：`leeyang1990/mantispa:latest`（生产建议锁定版本标签如 `leeyang1990/mantispa:v1.6.0`）。  
 > 下文所有公网域名与 IP 均为 RFC 占位符（`mantispa.example.com`、`198.51.100.x`、`203.0.113.x`、`192.0.2.x`），执行时请替换为用户实际值。
 
 ### 前置准备（所有模式通用）
@@ -49,7 +49,7 @@ chmod 600 private/password
 ```yaml
 services:
   mantispa:
-    image: leeyang1990/mantispa:v1.5.0
+    image: leeyang1990/mantispa:v1.6.0
     container_name: mantispa
     user: "99:100"
     restart: unless-stopped
@@ -360,16 +360,32 @@ private/                       # 0700，属主 99:100，容器内挂载 :ro
 | --- | --- | --- |
 | `/gate/subs/nodes` | `import_uri` (`uri`, 可选 `name`/`vpsId`/`policy`)；`add` / `edit` (`protocol`: `vless`/`hysteria2`/`ss`, `name`, `server`, `port`, `sni`, `vpsId`, `policy`, 协议字段)；`toggle` (`id`)；`reorder` (`order`: `[id...]`)；`remove` (`id`, `confirm: true`) | 自建节点支持独立连接地址 `server` 与 TLS `sni`；`vpsId` 关联监控卡片 ID，`policy` 可选 `inherit`/`demote`/`keep`/`exclude` |
 | `/gate/subs/upstreams` | `add` / `edit` (`name`, `url` 须公网 `https://`, `intervalMinutes`, `enabled`)；`toggle` (`id`)；`sync` (可选 `id`)；`remove` (`id`, `confirm: true`) | 定时同步上游订阅，内置 SSRF 拦截与失败缓存防雪崩 |
-| `/gate/subs/profiles` | `add` / `edit` (`name`, `scope`: `all`/`selected`, `nodeIds`, `upstreamIds`, `autoIncludeNew`, `orderMode`: `global`/`custom`, `customOrder`, `policy`, `useGlobalTemplate`, `template`, `maxDevices`: `0–1000`, `limitAction`: `warn`/`block`)；`toggle` (`id`)；`reorder_nodes` (`id`, `order`)；`remove` (`id`, `confirm: true`) | 多订阅隔离管理，每套订阅拥有独立 32 字节高熵 Token、独立 24h 设备上限与超限策略（`warn` 仅预警 / `block` 超限返回 `403`） |
-| `/gate/subs/clients` | `block` / `unblock` (`subId`, `deviceKey`)；`clear` (`subId`, 可选 `keepBlocked: true/false`) | 下游设备监控与单设备手动拦截/解封，立即生效并原子持久化至 `state/sub_telemetry.json` |
+| `/gate/subs/profiles` | `add` / `edit` (`name`, `scope`: `all`/`selected`, `nodeIds`, `upstreamIds`, `autoIncludeNew`, `orderMode`: `global`/`custom`, `customOrder`, `policy`, `useGlobalTemplate`, `template`, `maxDevices`: `0–1000`, `limitAction`: `warn`/`block`, `allowSharedLink`: `true`/`false`)；`toggle` (`id`)；`reorder_nodes` (`id`, `order`)；`remove` (`id`, `confirm: true`) | 多订阅隔离管理，每套订阅拥有独立 32 字节高熵共享 Token、共享总链接开关（`allowSharedLink`）、独立 24h 设备上限与超限策略（`warn` 仅预警 / `block` 超限返回 `403`） |
+| `/gate/subs/devices` | `add` (`subId`, `name`, `clientHint`: `auto`/`clash`/`shadowrocket`/`surge`/`singbox`, 可选 `note`, `enabled`)；`edit` (`subId`, `deviceId`, `name`/`clientHint`/`note`/`enabled`)；`toggle` (`subId`, `deviceId`, 可选 `enabled`)；`rotate` (`subId`, `deviceId`, `confirm: true`)；`remove` (`subId`, `deviceId`, `confirm: true`) | 每台真实设备独立高熵专属链接（`/sub/<device_token>`，无需改动反代白名单）；切换 IPv4/IPv6 或代理出口严格聚合为单行且只计 1 台设备；单设备停用/轮换/删除立即生效（返回 `403`），不影响同订阅下其他设备 |
+| `/gate/subs/clients` | `block` / `unblock` (`subId`, `deviceKey`)；`alias` (`subId`, `deviceKey` 或 `deviceKeys`, `alias`)；`set_shared` (`subId`, `allowSharedLink`: `true`/`false`)；`clear` (`subId`, 可选 `keepBlocked: true/false`) | 下游设备监控、共享总链接开关、未命名记录中文别名设置与单设备手动拦截/解封，立即生效并原子持久化 |
 | `/gate/subs/settings` | `policy` (`demote`/`keep`/`exclude`), `template`, 可选 `subId` | 更新全局或指定订阅的 VPS 异常联动策略与 Mihomo YAML 模板 |
 | `/gate/subs/validate-template` | `template` | 离线校验 Mihomo YAML 模板语法与占位符（`{{PROXIES}}`, `{{PROXY_NAMES}}`, `{{CUSTOM_NAMES}}`, `{{UPSTREAM_NAMES}}`） |
-| `/gate/subs/export-url` | `client` (`shadowrocket`/`clash`/`surge`/`singbox`), 可选 `subId` | 返回完整订阅导出 URL（**切勿写入日志**） |
-| `/gate/subs/rotate-token` | `confirm: true`, 可选 `subId` | 轮换订阅 Token，旧链接立即失效并自动重置该订阅的下游遥测与旧拦截名单 |
+| `/gate/subs/export-url` | `client` (`auto`/`shadowrocket`/`clash`/`surge`/`singbox`), 可选 `subId`, 可选 `deviceId` | 返回共享订阅 URL 或指定命名设备的专属订阅 URL（**切勿写入日志**） |
+| `/gate/subs/rotate-token` | `confirm: true`, 可选 `subId` | 轮换共享总链接 Token，旧共享链接立即失效并重置共享遥测，保留已命名设备槽位不受影响 |
 
-#### 下游设备监控与两级可控 Block 速查（v1.4.0+）
+#### 下游设备「一机一专属链接」、出口自动识别与两级可控 Block 速查（v1.6.0+）
 
-1. **配置每条订阅的 24h 设备上限与超限策略**（`POST /gate/subs/profiles`）：
+1. **为每台设备创建命名专属链接**（`POST /gate/subs/devices` + `POST /gate/subs/export-url`）：
+   ```json
+   { "action": "add", "subId": "s0123456789abcdef", "name": "Router OpenClash", "clientHint": "clash", "note": "Home Gateway" }
+   { "subId": "s0123456789abcdef", "deviceId": "dev_0123456789ab", "client": "clash" }
+   ```
+   - 专属链接继续复用 `/sub/<device_token>` 路径前缀，与现有 Caddy / Nginx / Cloudflare Tunnel `/sub/*` 白名单 100% 兼容，**无需修改任何反代配置**。
+   - 同一命名设备无论切换 IPv4/IPv6、Wi-Fi/5G、不同代理出口或客户端小版本升级，遥测始终严格按 `deviceId` 聚合并仅计为 **1 台** 24h 活跃设备（同时保留最多 8 条去重 `recentExits` 轨迹）。
+   - 单设备支持独立开关（`action: "toggle"`）、独立轮换 Token（`action: "rotate"`, `confirm: true`）与删除（`action: "remove"`, `confirm: true`）；停用或删除后该设备拉取即刻返回 `403`，不影响同订阅下其他设备。
+   - 当全部设备迁移至专属链接后，可通过 `POST /gate/subs/clients`（`{"action": "set_shared", "subId": "...", "allowSharedLink": false}`）关闭共享总链接（关闭后共享总链接返回 `403`）。
+2. **纯本地已知出口 IP 智能翻译（零外联、零硬编码）**：
+   - `GET /gate/subs` 返回的 `subscriptions[].devices[]`（含 `recentExits[]`）与 `subscriptions[].telemetry.clients[]` 均自动附加 `exitLabel` 与 `exitKind` 字段：
+     - `known_vps`：命中当前实例受监控 VPS 的 IPv4/IPv6 或探针已上报 IP → `经 <服务名> · IPv4/IPv6`
+     - `known_node`：命中订阅节点池中字面量 IP 节点 → `经节点 <节点名>`
+     - `lan`：RFC1918 / `127.0.0.0/8` / `169.254.0.0/16` / `::1` / `fc00::/7` / `fe80::/10` → `局域网直连`
+     - `public`：其他公网地址 → `公网 IPv4` / `公网 IPv6`（命名设备出现新的近期公网出口时额外标记 `isNewExit: true`）
+3. **配置每条订阅的 24h 设备上限与超限策略**（`POST /gate/subs/profiles`）：
    ```json
    {
      "action": "edit",
@@ -378,18 +394,18 @@ private/                       # 0700，属主 99:100，容器内挂载 :ro
      "limitAction": "block"
    }
    ```
-   - `maxDevices: 0` 表示不限制（默认）；正整数表示 24 小时内允许的最大活跃去重设备数（按 `normalized_ip + client_family + ua_fingerprint` 统计，独立存盘于 `state/sub_telemetry.json`，每订阅有界 LRU 上限 50 台并自动清理 30 天未活跃未拉黑记录）。
+   - `maxDevices: 0` 表示不限制（默认）；正整数表示 24 小时内允许的最大活跃真实设备数（每个已命名设备无论切换多少出口仅计 1 台；共享总链接未命名记录按别名或指纹去重计入）。
    - `limitAction: "warn"`（默认）：超限仅在 `GET /gate/subs` 的 `subscriptions[].telemetry.overLimit` 标记预警，不阻断拉取。
    - `limitAction: "block"`：已在 24 小时窗口内放行的活跃设备继续正常返回 `200`，超出上限的新设备返回 **`HTTP 403`**（`Cache-Control: no-store`）并记录 `limit_exceeded` 事件供审计。
-2. **查询下游统计与设备清单**（仅已登录 `GET /gate/subs` 返回，未登录与 `/sub/*` 绝不泄露）：
-   - 每条订阅的 `telemetry` 包含 `active24h`、`active7d`、`totalPulls`、`pulls24h`、`blockedDevices`、`limitBlocked24h`、`overLimit`、`lastPullAt` 以及 `clients[]`（每项含 `deviceKey`、`ip` 如 `198.51.100.10`、`clientFamily`、`clientLabel`、`format`、`uaSummary`、`firstSeenAt`、`lastSeenAt`、`pullCount`、`blocked`、`blockedReason`、`lastBlockedAt`、`blockedCount`）。
-3. **单设备手动拉黑 / 解封与清空记录**（`POST /gate/subs/clients`）：
+4. **共享总链接别名、手动拉黑 / 解封与清空记录**（`POST /gate/subs/clients`）：
    ```json
-   { "action": "block",   "subId": "s0123456789abcdef", "deviceKey": "a1b2c3d4e5f60718" }
-   { "action": "unblock", "subId": "s0123456789abcdef", "deviceKey": "a1b2c3d4e5f60718" }
-   { "action": "clear",   "subId": "s0123456789abcdef", "keepBlocked": false }
+   { "action": "alias",      "subId": "s0123456789abcdef", "deviceKey": "a1b2c3d4e5f60718", "alias": "Office Laptop" }
+   { "action": "set_shared", "subId": "s0123456789abcdef", "allowSharedLink": false }
+   { "action": "block",      "subId": "s0123456789abcdef", "deviceKey": "a1b2c3d4e5f60718" }
+   { "action": "unblock",    "subId": "s0123456789abcdef", "deviceKey": "a1b2c3d4e5f60718" }
+   { "action": "clear",      "subId": "s0123456789abcdef", "keepBlocked": false }
    ```
-   - `block` 立即生效并释放其 24h 活跃名额，来自 `198.51.100.10` 等目标设备的 `/sub/<token>` 拉取即刻返回 `HTTP 403`；执行 `/gate/subs/rotate-token` 时会自动清空该订阅的旧遥测与旧拦截名单。
+   - `block` 立即生效并释放其 24h 活跃名额，来自 `198.51.100.10` 等目标设备的共享总链接拉取即刻返回 `HTTP 403`；执行 `/gate/subs/rotate-token` 时会自动清空该订阅的共享总链接旧遥测与旧拦截名单，同时保留命名设备槽位。
 
 **客户端直出端点（免登录，高熵 Token 鉴权）：**
 - `GET /sub/<token>?client=shadowrocket`（Base64 URI）

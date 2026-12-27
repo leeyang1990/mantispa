@@ -1177,6 +1177,403 @@ class HTTPIntegrationSecurityAndPerformanceTests(unittest.TestCase):
         self.assertEqual(s2_rot['telemetry']['totalPulls'], 1)
         self.assertEqual(len(s2_rot['telemetry']['clients']), 1)
 
+    def test_named_devices_lifecycle_4_clients_aggregation_limit_and_shared_switch(self):
+        cookie = self.login()
+        # Seed a literal-IP node and a domain node for export & exit translation testing
+        self.assertEqual(self.req('POST', '/gate/subs/nodes', {
+            'action': 'add',
+            'node': {
+                'name': 'HK-Direct', 'protocol': 'ss', 'server': '203.0.113.50', 'port': 8388,
+                'cipher': 'aes-256-gcm', 'password': 'demo-ss-placeholder-pw',
+            },
+        }, cookie=cookie)[0], 200)
+        self.assertEqual(self.req('POST', '/gate/subs/nodes', {
+            'action': 'add',
+            'node': {
+                'name': 'US-VLESS', 'protocol': 'vless', 'server': 'edge.example.com', 'port': 443,
+                'uuid': '11111111-2222-4333-8444-555555555555', 'security': 'tls', 'network': 'tcp',
+                'sni': 'edge.example.com',
+            },
+        }, cookie=cookie)[0], 200)
+
+        # Seed a real monitored VPS in Monitor (testing Monitor.known_exit_ips() -> SubscriptionManager wiring)
+        vps_id = self.httpd.monitor.change({
+            'action': 'add', 'kind': 'vps', 'push': True, 'name': 'Tokyo-VPS', 'revision': 0,
+        })
+        with self.httpd.monitor.lock:
+            self.httpd.monitor.data.setdefault('agents', {})[vps_id] = {
+                'peer': '198.51.100.77',
+                'meta': {'ipv6': '2001:db8:abcd::77'},
+            }
+            self.httpd.monitor.rebuild()
+
+        ov0 = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        sub_id = ov0['subscriptions'][0]['id']
+        self.assertTrue(ov0['subscriptions'][0]['allowSharedLink'])
+        self.assertEqual(ov0['subscriptions'][0]['devices'], [])
+
+        # Auth & CSRF guard on /gate/subs/devices
+        self.assertEqual(self.req('POST', '/gate/subs/devices', {'action': 'add', 'subId': sub_id, 'name': 'Unauth'})[0], 401)
+        self.assertEqual(self.req('POST', '/gate/subs/devices', {'action': 'add', 'subId': sub_id, 'name': 'BadOrigin'},
+                                  cookie=cookie, headers={'Origin': 'https://evil.example.com'})[0], 403)
+
+        # 1. Create two named devices
+        st, raw, _ = self.req('POST', '/gate/subs/devices', {
+            'action': 'add', 'subId': sub_id, 'name': 'Router OpenClash', 'clientHint': 'clash', 'note': 'Main LAN',
+        }, cookie=cookie)
+        self.assertEqual(st, 200)
+        ov1 = json.loads(raw)
+        dev1_id = ov1['changed']
+        self.assertTrue(dev1_id.startswith('dev_'))
+
+        # Duplicate name rejected with 409
+        st_dup, _, _ = self.req('POST', '/gate/subs/devices', {
+            'action': 'add', 'subId': sub_id, 'name': 'router openclash',
+        }, cookie=cookie)
+        self.assertEqual(st_dup, 409)
+
+        st2, raw2, _ = self.req('POST', '/gate/subs/devices', {
+            'action': 'add', 'subId': sub_id, 'name': 'Mac Shadowrocket', 'clientHint': 'auto',
+        }, cookie=cookie)
+        self.assertEqual(st2, 200)
+        dev2_id = json.loads(raw2)['changed']
+
+        # GET /gate/subs must NEVER leak plaintext device tokens
+        raw_ov_text = self.req('GET', '/gate/subs', cookie=cookie)[1].decode('utf-8')
+        vault_disk = json.loads((self.state / 'subs_vault.json').read_bytes())
+        sub_disk = next(s for s in vault_disk['subscriptions'] if s['id'] == sub_id)
+        dev1_token = next(d['token'] for d in sub_disk['devices'] if d['id'] == dev1_id)
+        dev2_token = next(d['token'] for d in sub_disk['devices'] if d['id'] == dev2_id)
+        shared_token = sub_disk['token']
+        self.assertGreaterEqual(len(dev1_token), 32)
+        self.assertNotEqual(dev1_token, shared_token)
+        self.assertNotEqual(dev1_token, dev2_token)
+        self.assertNotIn(dev1_token, raw_ov_text)
+        self.assertNotIn(dev2_token, raw_ov_text)
+        self.assertNotIn(shared_token, raw_ov_text)
+
+        # 2. export-url for named devices (both explicit format and 'auto' omitting ?client=)
+        st_u1, raw_u1, _ = self.req('POST', '/gate/subs/export-url', {
+            'subId': sub_id, 'deviceId': dev1_id, 'client': 'clash',
+        }, cookie=cookie)
+        self.assertEqual(st_u1, 200)
+        self.assertTrue(json.loads(raw_u1)['url'].endswith(f'/sub/{dev1_token}?client=clash'))
+        st_u2, raw_u2, _ = self.req('POST', '/gate/subs/export-url', {
+            'subId': sub_id, 'deviceId': dev2_id, 'client': 'auto',
+        }, cookie=cookie)
+        self.assertEqual(st_u2, 200)
+        self.assertTrue(json.loads(raw_u2)['url'].endswith(f'/sub/{dev2_token}'))
+
+        # 3. Configure strict 24h device limit: maxDevices=1, limitAction='block'
+        self.assertEqual(self.req('POST', '/gate/subs/profiles', {
+            'action': 'edit', 'id': sub_id, 'maxDevices': 1, 'limitAction': 'block',
+        }, cookie=cookie)[0], 200)
+
+        # 4. Pull dev1 across 4 client formats + UA auto-detect + 5 DIFFERENT IPs (known VPS v4/v6, known node, LAN, public)
+        #    Must stay strictly 1 aggregated device and NEVER trip maxDevices=1!
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            st_c, body_c, _ = self.req('GET', f'/sub/{dev1_token}?client=clash', headers={
+                'CF-Connecting-IP': '198.51.100.77', 'User-Agent': 'clash-verge/2.6.0',
+            })
+            self.assertEqual(st_c, 200)
+            self.assertIn(b'proxies:', body_c)
+
+            st_sr, body_sr, _ = self.req('GET', f'/sub/{dev1_token}?client=shadowrocket', headers={
+                'CF-Connecting-IP': '2001:db8:abcd::77', 'User-Agent': 'Shadowrocket/2.2.50',
+            })
+            self.assertEqual(st_sr, 200)
+            self.assertTrue(len(body_sr) > 20)
+
+            st_sg, body_sg, _ = self.req('GET', f'/sub/{dev1_token}?client=surge', headers={
+                'CF-Connecting-IP': '203.0.113.50', 'User-Agent': 'Surge/5.8.0',
+            })
+            self.assertEqual(st_sg, 200)
+            self.assertIn(b'[Proxy]', body_sg)
+
+            st_sb, body_sb, _ = self.req('GET', f'/sub/{dev1_token}?client=singbox', headers={
+                'CF-Connecting-IP': '192.168.1.50', 'User-Agent': 'SFA/1.11.0',
+            })
+            self.assertEqual(st_sb, 200)
+            self.assertIn(b'"outbounds"', body_sb)
+
+            # UA auto-detection without ?client= using a new public IPv6 exit
+            st_auto, body_auto, _ = self.req('GET', f'/sub/{dev1_token}', headers={
+                'CF-Connecting-IP': '2001:db8:9999::42', 'User-Agent': 'clash-verge/v2.6.0',
+            })
+            self.assertEqual(st_auto, 200)
+            self.assertIn(b'proxies:', body_auto)
+
+            # 2nd distinct device (dev2) is blocked by maxDevices=1 while dev1 keeps working
+            st_lim, _, _ = self.req('GET', f'/sub/{dev2_token}', headers={
+                'CF-Connecting-IP': '198.51.100.88', 'User-Agent': 'Shadowrocket/2.2.50',
+            })
+            self.assertEqual(st_lim, 403)
+
+        ov_agg = json.loads(self.req('GET', '/gate/subs', cookie=cookie)[1])
+        s_agg = next(s for s in ov_agg['subscriptions'] if s['id'] == sub_id)
+        self.assertEqual(s_agg['telemetry']['active24h'], 1)
+        self.assertEqual(s_agg['telemetry']['namedActive24h'], 1)
+        d1_view = next(d for d in s_agg['devices'] if d['id'] == dev1_id)
+        self.assertEqual(d1_view['pullCount'], 5)
+        self.assertEqual(d1_view['exitLabel'], '公网 IPv6')
+        self.assertEqual(d1_view['exitKind'], 'public')
+        self.assertTrue(d1_view['isNewExit'])
+        exits_by_ip = {ex['ip']: ex for ex in d1_view['recentExits']}
+        self.assertEqual(exits_by_ip['198.51.100.77']['exitLabel'], '经 Tokyo-VPS · IPv4')
+        self.assertEqual(exits_by_ip['198.51.100.77']['exitKind'], 'known_vps')
+        self.assertEqual(exits_by_ip['2001:db8:abcd::77']['exitLabel'], '经 Tokyo-VPS · IPv6')
+        self.assertEqual(exits_by_ip['2001:db8:abcd::77']['exitKind'], 'known_vps')
+        self.assertEqual(exits_by_ip['203.0.113.50']['exitLabel'], '经节点 HK-Direct')
+        self.assertEqual(exits_by_ip['203.0.113.50']['exitKind'], 'known_node')
+        self.assertEqual(exits_by_ip['192.168.1.50']['exitLabel'], '局域网直连')
+        self.assertEqual(exits_by_ip['192.168.1.50']['exitKind'], 'lan')
+
+        # 5. Raise limit -> disable dev1 -> dev1 returns 403 while dev2 returns 200
+        self.assertEqual(self.req('POST', '/gate/subs/profiles', {
+            'action': 'edit', 'id': sub_id, 'maxDevices': 5, 'limitAction': 'warn',
+        }, cookie=cookie)[0], 200)
+        self.assertEqual(self.req('POST', '/gate/subs/devices', {
+            'action': 'toggle', 'subId': sub_id, 'deviceId': dev1_id, 'enabled': False,
+        }, cookie=cookie)[0], 200)
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            self.assertEqual(self.req('GET', f'/sub/{dev1_token}', headers={'CF-Connecting-IP': '198.51.100.77', 'User-Agent': 'ClashMeta/1.18'})[0], 403)
+            self.assertEqual(self.req('GET', f'/sub/{dev2_token}', headers={'CF-Connecting-IP': '198.51.100.88', 'User-Agent': 'Shadowrocket/2.2.50'})[0], 200)
+            # Shared link still allowed when allowSharedLink=True
+            self.assertEqual(self.req('GET', f'/sub/{shared_token}', headers={'CF-Connecting-IP': '198.51.100.90', 'User-Agent': 'clash-verge/2.6.0'})[0], 200)
+
+        # 6. Turn off allowSharedLink -> shared total link returns 403, named dev2 still returns 200
+        self.assertEqual(self.req('POST', '/gate/subs/clients', {
+            'action': 'set_shared', 'subId': sub_id, 'allowSharedLink': False,
+        }, cookie=cookie)[0], 200)
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            self.assertEqual(self.req('GET', f'/sub/{shared_token}', headers={'CF-Connecting-IP': '198.51.100.90', 'User-Agent': 'clash-verge/2.6.0'})[0], 403)
+            self.assertEqual(self.req('GET', f'/sub/{dev2_token}', headers={'CF-Connecting-IP': '198.51.100.88', 'User-Agent': 'Shadowrocket/2.2.50'})[0], 200)
+
+        # 7. Edit dev2 + rotate dev2 token (old dev2 token 403, new dev2 token 200) + remove dev1 (403)
+        self.assertEqual(self.req('POST', '/gate/subs/devices', {
+            'action': 'edit', 'subId': sub_id, 'deviceId': dev2_id, 'name': 'MacBook Pro SR', 'clientHint': 'shadowrocket', 'note': 'Work',
+        }, cookie=cookie)[0], 200)
+        self.assertEqual(self.req('POST', '/gate/subs/devices', {
+            'action': 'rotate', 'subId': sub_id, 'deviceId': dev2_id, 'confirm': True,
+        }, cookie=cookie)[0], 200)
+        new_dev2_url = json.loads(self.req('POST', '/gate/subs/export-url', {
+            'subId': sub_id, 'deviceId': dev2_id, 'client': 'shadowrocket',
+        }, cookie=cookie)[1])['url']
+        new_dev2_token = new_dev2_url.split('/sub/', 1)[1].split('?', 1)[0]
+        self.assertNotEqual(new_dev2_token, dev2_token)
+        with patch.dict(os.environ, {'MONITOR_TRUST_PROXY': '1'}):
+            self.assertEqual(self.req('GET', f'/sub/{dev2_token}', headers={'CF-Connecting-IP': '198.51.100.88'})[0], 403)
+            self.assertEqual(self.req('GET', f'/sub/{new_dev2_token}', headers={'CF-Connecting-IP': '198.51.100.88'})[0], 200)
+
+        # Re-enable dev1 then remove it -> removed token returns 403
+        self.assertEqual(self.req('POST', '/gate/subs/devices', {
+            'action': 'remove', 'subId': sub_id, 'deviceId': dev1_id, 'confirm': True,
+        }, cookie=cookie)[0], 200)
+        self.assertEqual(self.req('GET', f'/sub/{dev1_token}')[0], 403)
+
+    def test_legacy_vault_telemetry_migration_aliases_and_exit_classifier(self):
+        # Verify pure-local exit classifier across all IP categories (zero network calls)
+        self.assertEqual(subs_mod.classify_exit_ip('198.51.100.5', vps_ips={'198.51.100.5': 'NodeJP'}), ('经 NodeJP · IPv4', 'known_vps'))
+        self.assertEqual(subs_mod.classify_exit_ip('2001:db8::5', vps_ips={'2001:db8::5': 'NodeJP'}), ('经 NodeJP · IPv6', 'known_vps'))
+        self.assertEqual(subs_mod.classify_exit_ip('203.0.113.9', node_ips={'203.0.113.9': 'Edge-01'}), ('经节点 Edge-01', 'known_node'))
+        for lan_ip in ('10.0.0.1', '172.16.0.5', '192.168.10.2', '127.0.0.1', '::1', 'fc00::1', 'fd12:3456::1', 'fe80::1'):
+            self.assertEqual(subs_mod.classify_exit_ip(lan_ip), ('局域网直连', 'lan'), lan_ip)
+        self.assertEqual(subs_mod.classify_exit_ip('198.51.100.44'), ('公网 IPv4', 'public'))
+        self.assertEqual(subs_mod.classify_exit_ip('2001:db8:1::99'), ('公网 IPv6', 'public'))
+
+        # Verify legacy v1.4/v1.5 subs_vault.json & sub_telemetry.json migrate seamlessly with zero data loss
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sdir = Path(tmpdir) / 'state'
+            sdir.mkdir(mode=0o700)
+            old_tok = secrets.token_urlsafe(32)
+            now = int(time.time())
+            legacy_vault = {
+                'version': 2,
+                'revision': 5,
+                'policy': 'demote',
+                'nodes': [],
+                'upstreams': [],
+                'template': sp.DEFAULT_CLASH_TEMPLATE,
+                'subscriptions': [{
+                    'id': 's_legacy_001',
+                    'name': '老订阅',
+                    'enabled': True,
+                    'token': old_tok,
+                    'tokenRotatedAt': now - 3600,
+                    'scope': 'all',
+                    'nodeIds': [],
+                    'upstreamIds': [],
+                    'autoIncludeNew': True,
+                    'orderMode': 'global',
+                    'customOrder': [],
+                    'policy': 'demote',
+                    'useGlobalTemplate': True,
+                    'template': '',
+                    'maxDevices': 0,
+                    'limitAction': 'warn',
+                }],
+            }
+            vp = sdir / 'subs_vault.json'
+            vp.write_text(json.dumps(legacy_vault), encoding='utf-8')
+            vp.chmod(0o600)
+
+            dk1 = subs_mod.make_device_key('198.51.100.11', 'clash', 'clash-verge/2.6.0')
+            dk2 = subs_mod.make_device_key('2001:db8::11', 'clash', 'clash-verge/v2.6.0')
+            legacy_tel = {
+                'version': 1,
+                'subscriptions': {
+                    's_legacy_001': {
+                        'totalPulls': 6,
+                        'lastPullAt': now - 60,
+                        'hourlyPulls': {},
+                        'hourlyLimitBlocks': {},
+                        'devices': {
+                            dk1: {
+                                'deviceKey': dk1, 'ip': '198.51.100.11', 'clientFamily': 'clash',
+                                'clientLabel': 'Clash / Mihomo', 'format': 'clash', 'uaSummary': 'clash-verge/2.6.0',
+                                'firstSeenAt': now - 600, 'lastSeenAt': now - 120, 'lastAllowedAt': now - 120,
+                                'pullCount': 3, 'blocked': False, 'blockedReason': '', 'lastBlockedAt': None, 'blockedCount': 0,
+                            },
+                            dk2: {
+                                'deviceKey': dk2, 'ip': '2001:db8::11', 'clientFamily': 'clash',
+                                'clientLabel': 'Clash / Mihomo', 'format': 'clash', 'uaSummary': 'clash-verge/v2.6.0',
+                                'firstSeenAt': now - 500, 'lastSeenAt': now - 60, 'lastAllowedAt': now - 60,
+                                'pullCount': 3, 'blocked': False, 'blockedReason': '', 'lastBlockedAt': None, 'blockedCount': 0,
+                            },
+                        },
+                    },
+                },
+            }
+            tp = sdir / 'sub_telemetry.json'
+            tp.write_text(json.dumps(legacy_tel), encoding='utf-8')
+            tp.chmod(0o600)
+
+            mgr = subs_mod.SubscriptionManager(state_dir=sdir)
+            try:
+                # Old shared token continues working immediately
+                self.assertEqual(mgr.export(old_tok, client_param='clash', user_agent='clash-verge/2.6.0', client_ip='198.51.100.11')[0], 200)
+                ov = mgr.overview()
+                sub = ov['subscriptions'][0]
+                self.assertTrue(sub['allowSharedLink'])
+                self.assertEqual(sub['devices'], [])
+                self.assertEqual(sub['telemetry']['active24h'], 2)
+                # Assign the SAME custom alias to both unnamed records -> merges active24h to 1 & persists across reload
+                mgr.mutate_clients({'action': 'alias', 'subId': 's_legacy_001', 'deviceKeys': [dk1, dk2], 'alias': '书房主力机'})
+                ov_aliased = mgr.overview()
+                self.assertEqual(ov_aliased['subscriptions'][0]['telemetry']['active24h'], 1)
+                self.assertTrue(all(c['alias'] == '书房主力机' for c in ov_aliased['subscriptions'][0]['telemetry']['clients']))
+            finally:
+                mgr.close()
+
+            mgr2 = subs_mod.SubscriptionManager(state_dir=sdir)
+            try:
+                ov2 = mgr2.overview()
+                self.assertEqual(ov2['subscriptions'][0]['telemetry']['active24h'], 1)
+                self.assertTrue(all(c['alias'] == '书房主力机' for c in ov2['subscriptions'][0]['telemetry']['clients']))
+            finally:
+                mgr2.close()
+
+    def test_nas_server_chunked_and_concurrent_new_endpoints_zero_403(self):
+        import importlib.util
+        import enrollment
+        nas_path = Path(__file__).resolve().parent / 'nas_server.py'
+        if not nas_path.is_file():
+            nas_path = Path(__file__).resolve().parent / 'deployment' / 'unraid' / 'nas_server.py'
+        self.assertTrue(nas_path.is_file())
+
+        with patch.object(enrollment, 'public_url', return_value='https://panel.example.com'):
+            spec = importlib.util.spec_from_file_location('test_nas_v160', nas_path)
+            nas_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(nas_mod)
+
+        def send_chunked_post(port, path, payload_dict, headers):
+            raw = json.dumps(payload_dict).encode('utf-8')
+            mid = max(1, len(raw) // 2)
+            chunks = [raw[:mid], raw[mid:]]
+            body = b''.join(f'{len(c):x}\r\n'.encode() + c + b'\r\n' for c in chunks if c) + b'0\r\n\r\n'
+            con = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            try:
+                con.putrequest('POST', path, skip_host=True)
+                for k, v in headers.items():
+                    con.putheader(k, v)
+                con.putheader('Transfer-Encoding', 'chunked')
+                con.endheaders()
+                con.send(body)
+                res = con.getresponse()
+                data = res.read()
+                return res.status, data
+            finally:
+                con.close()
+
+        with patch.object(nas_mod, '_resolve_target_ips', return_value={'127.0.0.1'}):
+            nas_mod.PROXY_RESOLVER.clear()
+            with server.Server(('127.0.0.1', 0), nas_mod.SiteHandler) as nas_httpd:
+                nas_httpd.monitor = self.httpd.monitor
+                nas_httpd.gate = access.Access()
+                nas_httpd.subs = self.httpd.subs
+                t = threading.Thread(target=nas_httpd.serve_forever, args=(0.02,), daemon=True)
+                t.start()
+                try:
+                    proxy_hdr = {'Host': 'panel.example.com', 'X-Forwarded-Proto': 'https, https'}
+                    con = http.client.HTTPConnection('127.0.0.1', nas_httpd.server_port, timeout=5)
+                    con.request('POST', '/gate/login', body=self.password, headers={
+                        **proxy_hdr, 'Origin': 'https://panel.example.com', 'Content-Type': 'text/plain',
+                    })
+                    r_login = con.getresponse()
+                    r_login.read()
+                    self.assertEqual(r_login.status, 200)
+                    cookie = r_login.getheader('Set-Cookie').split(';', 1)[0]
+                    con.close()
+
+                    auth_hdr = {
+                        **proxy_hdr,
+                        'Origin': 'https://panel.example.com',
+                        'Cookie': cookie,
+                        'Content-Type': 'application/json',
+                    }
+                    # Chunked POST /gate/subs/devices (simulating cloudflared --protocol http2)
+                    st_add, raw_add = send_chunked_post(nas_httpd.server_port, '/gate/subs/devices', {
+                        'action': 'add', 'name': 'CF-Chunked-Device', 'clientHint': 'clash',
+                    }, auth_hdr)
+                    self.assertEqual(st_add, 200)
+                    dev_id = json.loads(raw_add)['changed']
+
+                    st_url, raw_url = send_chunked_post(nas_httpd.server_port, '/gate/subs/export-url', {
+                        'deviceId': dev_id, 'client': 'clash',
+                    }, auth_hdr)
+                    self.assertEqual(st_url, 200)
+                    dev_token = json.loads(raw_url)['url'].split('/sub/', 1)[1].split('?', 1)[0]
+
+                    # Concurrent pulls & authenticated requests behind nas_server -> zero 403s
+                    results = []
+                    lock = threading.Lock()
+
+                    def worker(idx):
+                        c = http.client.HTTPConnection('127.0.0.1', nas_httpd.server_port, timeout=5)
+                        try:
+                            if idx % 2 == 0:
+                                c.request('GET', f'/sub/{dev_token}?client=clash', headers={
+                                    **proxy_hdr, 'CF-Connecting-IP': f'198.51.100.{10 + idx}', 'User-Agent': 'clash-verge/v2.6.0',
+                                })
+                            else:
+                                c.request('GET', '/gate/subs', headers={**proxy_hdr, 'Cookie': cookie})
+                            r = c.getresponse()
+                            r.read()
+                            with lock:
+                                results.append(r.status)
+                        finally:
+                            c.close()
+
+                    threads = [threading.Thread(target=worker, args=(i,)) for i in range(12)]
+                    for th in threads:
+                        th.start()
+                    for th in threads:
+                        th.join()
+                    self.assertEqual(len(results), 12)
+                    self.assertTrue(all(code == 200 for code in results), results)
+                finally:
+                    nas_httpd.shutdown()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -121,7 +121,9 @@ class Handler(BaseHTTPRequestHandler):
                     if mon is not None:
                         try:
                             subs.update_health(subscriptions.health_from_monitor_view(mon.view()))
+                            subs.update_known_ips(mon.known_exit_ips())
                             mon.health_listener = subs.update_health
+                            mon.known_ips_listener = subs.update_known_ips
                         except Exception:
                             pass
                     self.server.subs = subs
@@ -131,9 +133,14 @@ class Handler(BaseHTTPRequestHandler):
         mon = getattr(self.server, 'monitor', None)
         if mon is None:
             return []
+        subs = self.get_subs()
+        if subs is not None:
+            try:
+                subs.update_known_ips(mon.known_exit_ips())
+            except Exception:
+                pass
         try:
             health = subscriptions.health_from_monitor_view(mon.view())
-            subs = self.get_subs()
             if subs is not None:
                 subs.update_health(health)
             return [
@@ -401,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.gate.current(token):
                 return self.reply(401)
             sub_action = self.path[len('/gate/subs/'):]
-            if sub_action not in ('nodes', 'upstreams', 'profiles', 'clients', 'settings', 'validate-template', 'export-url', 'rotate-token'):
+            if sub_action not in ('nodes', 'upstreams', 'profiles', 'clients', 'devices', 'settings', 'validate-template', 'export-url', 'rotate-token'):
                 return self.reply(404)
             if self.headers.get_content_type() != 'application/json':
                 return self.reply(400, {'error': '请求无效'})
@@ -424,6 +431,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.export_origin(),
                         body.get('client', 'shadowrocket'),
                         sub_id=body.get('subId') or None,
+                        device_id=body.get('deviceId') or None,
                     ))
                 vps_opts = self.current_vps_options()
                 if sub_action == 'rotate-token':
@@ -436,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, subs.mutate_profile(body, vps_options=vps_opts))
                 if sub_action == 'clients':
                     return self.reply(200, subs.mutate_clients(body, vps_options=vps_opts))
+                if sub_action == 'devices':
+                    return self.reply(200, subs.mutate_device(body, vps_options=vps_opts))
                 if sub_action == 'nodes':
                     return self.reply(200, subs.mutate_node(body, vps_options=vps_opts))
                 if sub_action == 'upstreams':
@@ -607,7 +617,9 @@ def main():
         monitor = Monitor('容器' if container else '本机 Mac' if sys.platform=='darwin' else '本机')
         subs = subscriptions.SubscriptionManager(state_dir=monitor.state_dir)
         subs.update_health(subscriptions.health_from_monitor_view(monitor.view()))
+        subs.update_known_ips(monitor.known_exit_ips())
         monitor.health_listener = subs.update_health
+        monitor.known_ips_listener = subs.update_known_ips
         httpd.monitor = monitor
         httpd.subs = subs
         httpd.auth = auth.AuthManager(state_dir=monitor.state_dir)

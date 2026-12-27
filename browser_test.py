@@ -683,7 +683,7 @@ def subs_clients_e2e(browser):
 
                 # 4. Block 1st device from drawer -> immediately returns 403; unblock -> immediately 200
                 page.set_viewport_size({'width':1280,'height':720})
-                find('[data-open-clients]').click()
+                find('.sub-clients-trigger').click()
                 page.wait_for_selector('#clientsDrawer[open]')
                 first_ip=find('#clientsDrawer .sub-client-row').first.locator('.sub-mono').inner_text().strip()
                 first_ua='Surge/5.8.0' if first_ip=='198.51.100.12' else ('ClashMeta/1.18.0' if first_ip=='198.51.100.11' else 'Shadowrocket/2.2.50')
@@ -719,7 +719,7 @@ def subs_clients_e2e(browser):
                 assert '已拦 1 次' in find('#subExportBox .sub-client-strip').inner_text()
 
                 # 6. Rotate Token from drawer -> resets telemetry and revokes old token
-                find('[data-open-clients]').click()
+                find('.sub-clients-trigger').click()
                 page.wait_for_selector('#clientsDrawer[open]')
                 find('#clientsRotateBtn').click()
                 page.wait_for_selector('#subConfirmAction')
@@ -727,6 +727,74 @@ def subs_clients_e2e(browser):
                 page.wait_for_selector('#subConfirmAction',state='hidden')
                 assert '0 / 2 设备' in find('#subExportBox .sub-client-strip').inner_text()
                 assert pull_sub(token,'198.51.100.31','Shadowrocket/2.2.50','shadowrocket')==403
+
+                # 7. v1.6.0 Named Device Link, Exit IP Auto-Translation, Shared Link Toggle & Grouped View E2E
+                httpd.subs.mutate_profile({'action':'edit','maxDevices':5,'limitAction':'warn'})
+                vps_id=httpd.monitor.change({'action':'add','kind':'vps','push':True,'name':'Tokyo-Edge','revision':0})
+                with httpd.monitor.lock:
+                    httpd.monitor.data.setdefault('agents',{})[vps_id]={'peer':'198.51.100.77','meta':{'ipv6':'2001:db8:abcd::77'}}
+                    httpd.monitor.rebuild()
+                httpd.subs.update_known_ips(httpd.monitor.known_exit_ips())
+
+                find('.sub-clients-trigger').click()
+                page.wait_for_selector('#clientsDrawer[open]')
+                find('#clientsAddDeviceBtn').click()
+                page.wait_for_selector('#clientsAddDeviceForm input[name="name"]')
+                page.fill('#clientsAddDeviceForm input[name="name"]','软路由 OpenClash')
+                page.select_option('#clientsAddDeviceForm select[name="clientHint"]','clash')
+                find('#clientsAddDeviceSubmit').click()
+                page.wait_for_selector('#clientsDrawer .dev-created-banner')
+                created_url=find('#clientsDrawer .dev-created-banner .sub-url-masked').inner_text().strip()
+                assert '/sub/' in created_url and '?client=clash' in created_url, created_url
+                dev_token=created_url.split('/sub/',1)[1].split('?',1)[0]
+
+                # Pull named device across 3 different IPs & UAs -> strictly 1 device, smart exit badges, recent exits
+                assert pull_sub(dev_token,'198.51.100.77','clash-verge/2.6.0','clash')==200
+                assert pull_sub(dev_token,'192.168.1.20','clash-verge/v2.6.0','clash')==200
+                assert pull_sub(dev_token,'2001:db8:abcd::77','OpenClash/0.46','clash')==200
+
+                # Also pull new shared token with 2 similar Clash Verge UAs across 2 IPs -> grouped view merges into 1 row!
+                new_shared_token=json.loads((state/'subs_vault.json').read_bytes())['subscriptions'][0]['token']
+                assert pull_sub(new_shared_token,'198.51.100.81','clash-verge/2.6.0','clash')==200
+                assert pull_sub(new_shared_token,'2001:db8:2::81','clash-verge/v2.6.0','clash')==200
+
+                page.reload()
+                page.wait_for_selector('#subExportBox .sub-device-pill')
+                assert '软路由 OpenClash' in find('#subExportBox .sub-device-pills').inner_text()
+
+                find('.sub-device-pill').first.click()
+                page.wait_for_selector('#clientsDrawer[open]')
+                dev_card_txt=find('#clientsDrawer .named-dev-card').first.inner_text()
+                assert '软路由 OpenClash' in dev_card_txt and '经 Tokyo-Edge · IPv6' in dev_card_txt, dev_card_txt
+                assert '拉取 3 次' in dev_card_txt, dev_card_txt
+
+                # Expand recent exit trajectory
+                find('#clientsDrawer [data-dev-exits]').first.click()
+                page.wait_for_selector('#clientsDrawer .dev-exits-tray')
+                tray_txt=find('#clientsDrawer .dev-exits-tray').inner_text()
+                assert '经 Tokyo-Edge · IPv4' in tray_txt and '局域网直连' in tray_txt, tray_txt
+
+                # Shared grouped view merges the 2 clash-verge exits -> switch to raw view shows 2 rows
+                assert '已合并 2 个出口' in find('#clientsDrawer .clients-section.is-shared').inner_text()
+                find('#clientsDrawer [data-clients-view="raw"]').click()
+                assert find('#clientsDrawer .clients-section.is-shared .sub-client-row').count()==2
+                find('#clientsDrawer [data-clients-view="grouped"]').click()
+
+                # Toggle named device off -> 403; toggle back on -> 200
+                find('#clientsDrawer [data-dev-toggle]').first.click()
+                page.wait_for_selector('#clientsDrawer .named-dev-card.is-disabled')
+                assert pull_sub(dev_token,'198.51.100.77','OpenClash/0.46','clash')==403
+                find('#clientsDrawer [data-dev-toggle]').first.click()
+                page.wait_for_function("() => !document.querySelector('#clientsDrawer .named-dev-card.is-disabled')")
+                assert pull_sub(dev_token,'198.51.100.77','OpenClash/0.46','clash')==200
+
+                # Toggle allowSharedLink off -> shared returns 403 while named device returns 200
+                find('#clientsDrawer [data-toggle-shared]').click()
+                page.wait_for_function("() => document.querySelector('#clientsDrawer [data-toggle-shared]')?.getAttribute('aria-checked') === 'false'")
+                assert pull_sub(new_shared_token,'198.51.100.81','clash-verge/2.6.0','clash')==403
+                assert pull_sub(dev_token,'198.51.100.77','OpenClash/0.46','clash')==200
+                find('#clientsDrawerClose').click()
+                page.wait_for_selector('#clientsDrawer',state='hidden')
 
                 assert not console_errors, console_errors
                 assert not page_errors, page_errors

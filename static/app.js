@@ -49,6 +49,7 @@ const latest=d=>d.history.at(-1);
 const vantage=d=>({tunnel:'Mac 系统隧道',mixed:'混合路由',container:'容器网络',host:d.source}[latest(d)?.route]||d.source);
 const styles=['glass','obsidian','swiss','classic','ascii','terminal','activity','noc','ink','pixel'];
 const themeColors={
+  login:'#070a10',
   glass:'#f2f4f8',obsidian:'#09090b',swiss:'#f8f7f4',classic:'#f7f7f9',
   ascii:'#efede4',terminal:'#0e151b',activity:'#f3f4f6',noc:'#080f17',
   ink:'#f4f4ef',pixel:'#d1d4ee'
@@ -617,7 +618,8 @@ function login(message=''){
   if($('#manageHint'))$('#manageHint').hidden=true;
   $('#manage').replaceChildren();
   delete document.documentElement.dataset.theme;
-  syncThemeColor('glass');
+  syncThemeColor('login');
+  resetPasswordVisibility();
   if(modal.open)modal.close();
   if(tplDrawer?.open)tplDrawer.close();
   if(clientsDrawer?.open)clientsDrawer.close();
@@ -907,6 +909,29 @@ async function copyCommand(){
   finally{button.disabled=false;}
 }
 $('#lan-note').hidden=location.protocol!=='http:'||['localhost','127.0.0.1'].includes(location.hostname);
+function resetPasswordVisibility(){
+  const inp=$('#password'),tog=$('#passwordToggle');
+  if(inp)inp.type='password';
+  if(tog){
+    tog.setAttribute('aria-pressed','false');
+    tog.setAttribute('aria-label','显示密码');
+    const openIco=tog.querySelector('.eye-open'),closedIco=tog.querySelector('.eye-closed');
+    if(openIco)openIco.hidden=false;
+    if(closedIco)closedIco.hidden=true;
+  }
+}
+if($('#passwordToggle'))$('#passwordToggle').onclick=()=>{
+  const inp=$('#password'),tog=$('#passwordToggle');
+  if(!inp||!tog)return;
+  const show=inp.type==='password';
+  inp.type=show?'text':'password';
+  tog.setAttribute('aria-pressed',String(show));
+  tog.setAttribute('aria-label',show?'隐藏密码':'显示密码');
+  const openIco=tog.querySelector('.eye-open'),closedIco=tog.querySelector('.eye-closed');
+  if(openIco)openIco.hidden=show;
+  if(closedIco)closedIco.hidden=!show;
+  inp.focus();
+};
 if($('#password'))$('#password').addEventListener('input',()=>{$('#error').hidden=true;});
 if($('#totpCode'))$('#totpCode').addEventListener('input',()=>{$('#totpError').hidden=true;});
 $('#login').onsubmit=async e=>{
@@ -914,8 +939,11 @@ $('#login').onsubmit=async e=>{
   const button=$('#loginSubmit')||$('#login button[type="submit"]');
   if(button.disabled)return;
   const pw=$('#password').value;
+  const lbl=button.querySelector('.login-btn-label');
   cancelPendingPoll();
-  button.disabled=true;$('#error').hidden=true;
+  button.disabled=true;button.classList.add('is-loading');
+  if(lbl)lbl.textContent='正在验证…';
+  $('#error').hidden=true;
   try{
     let response=null;
     for(let attempt=0;attempt<2;attempt++){
@@ -937,7 +965,7 @@ $('#login').onsubmit=async e=>{
     let body={};
     try{body=await response.json();}catch{}
     if(!response.ok){
-      if(response.status===401||response.status===403||response.status===429)$('#password').value='';
+      if(response.status===401||response.status===403||response.status===429){$('#password').value='';resetPasswordVisibility();}
       const msg=body?.error||(
         response.status===429?'尝试过多，请稍后再试':
         response.status===401?'密码错误':
@@ -948,13 +976,14 @@ $('#login').onsubmit=async e=>{
       return login(msg);
     }
     $('#password').value='';
+    resetPasswordVisibility();
     if(body?.requiresTotp&&body?.challenge){
       showTotpStep(body.challenge);
       return;
     }
     await finishLoginPoll();
   }catch(err){login(describeNetError(err));}
-  finally{button.disabled=false;}
+  finally{button.disabled=false;button.classList.remove('is-loading');if(lbl)lbl.textContent='进入控制台';}
 };
 $('#logout').innerHTML=icon('logout');
 $('#logout').onclick=async()=>{
@@ -1182,11 +1211,20 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&data)poll
    ========================================================================== */
 let subsData=null,activeSubId=null,clientsSubId=null,subBusy=false,tplTimer=null,toastTimer=null,tplDirty=false;
 let subConfirmFn=null,dragNodeId=null;
+let clientsViewMode='grouped',clientsShowAddForm=false,clientsCreatedBanner=null;
+const clientsExpandedDevices=new Set(),clientsExpandedGroups=new Set();
 const SS_CIPHERS=['aes-256-gcm','aes-128-gcm','chacha20-ietf-poly1305','2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm','2022-blake3-chacha20-poly1305','aes-192-gcm','xchacha20-ietf-poly1305'];
 const POLICY_LABELS={inherit:'跟随全局',demote:'异常沉底',keep:'保持顺序',exclude:'异常排除'};
 const POLICY_SHORT={demote:'沉底',keep:'保持',exclude:'排除'};
 const PROTO_LABELS={vless:'VLESS',hysteria2:'Hysteria2',ss:'SS'};
-const FORMAT_LABELS={shadowrocket:'Shadowrocket',clash:'Clash / Mihomo',surge:'Surge',singbox:'Sing-box'};
+const FORMAT_LABELS={auto:'自适应',shadowrocket:'Shadowrocket',clash:'Clash / Mihomo',surge:'Surge',singbox:'Sing-box'};
+const DEVICE_HINT_OPTIONS=[
+  ['auto','自适应 (按 UA 自动识别)'],
+  ['clash','Clash / Mihomo'],
+  ['shadowrocket','Shadowrocket / V2Ray'],
+  ['surge','Surge'],
+  ['singbox','Sing-box'],
+];
 const CLIENT_META=[
   ['shadowrocket','Shadowrocket / V2Ray','Base64 URI'],
   ['clash','Clash / Mihomo','Mihomo YAML'],
@@ -1194,15 +1232,80 @@ const CLIENT_META=[
   ['singbox','Sing-box','1.11+ JSON'],
 ];
 
+function relTime(ts){
+  if(!ts)return '尚未拉取';
+  const diff=Math.max(0,Math.floor(Date.now()/1000)-Number(ts));
+  if(diff<60)return '刚刚';
+  if(diff<3600)return `${Math.floor(diff/60)} 分钟前`;
+  if(diff<86400)return `${Math.floor(diff/3600)} 小时前`;
+  if(diff<30*86400)return `${Math.floor(diff/86400)} 天前`;
+  return stamp(ts);
+}
+
+function exitBadgeHTML(label,kind,ip,isNew=false){
+  if(!label||kind==='none')return '<span class="exit-badge is-none">暂无出口</span>';
+  const safeKind=['known_vps','known_node','lan','public','unknown'].includes(kind)?kind:'public';
+  const title=ip?`原始出口 IP：${ip}`:label;
+  const newTag=isNew?'<span class="exit-new-tag">新出口</span>':'';
+  return `<span class="exit-badge is-${safeKind}" title="${esc(title)}"><span class="exit-badge-dot" aria-hidden="true"></span>${esc(label)}</span>${newTag}`;
+}
+
+function namedDeviceStatusHTML(dev){
+  if(!dev.enabled)return '<span class="sub-status bad"><span class="sub-dot bad"></span>已停用</span>';
+  if(dev.status==='active')return '<span class="sub-status ok"><span class="sub-dot ok"></span>活跃中</span>';
+  if(dev.status==='today')return '<span class="sub-status today"><span class="sub-dot today"></span>今日活跃</span>';
+  if(!dev.lastSeenAt)return '<span class="sub-status"><span class="sub-dot muted"></span>尚未拉取</span>';
+  return '<span class="sub-status"><span class="sub-dot muted"></span>较久未拉取</span>';
+}
+
+function uaGroupIdentity(c){
+  const alias=String(c.alias||'').trim();
+  if(alias)return {key:`alias:${alias.toLowerCase()}`,title:alias,isAlias:true};
+  const normUa=String(c.normalizedUa||c.uaSummary||'').replace(/\/v(?=\d)/gi,'/').trim();
+  const firstTok=(normUa.split(/\s+/)[0]||'').toLowerCase();
+  const product=(firstTok.split('/')[0]||'').trim();
+  const fam=String(c.clientFamily||'other').toLowerCase();
+  if(fam!=='other'){
+    const key=product?`${fam}:${product}`:`fam:${fam}`;
+    const prettyProduct=product==='clash-verge'?'Clash Verge':product==='openclash'?'OpenClash':product==='stash'?'Stash':product==='flclash'?'FlClash':c.clientLabel;
+    return {key,title:prettyProduct||c.clientLabel,isAlias:false};
+  }
+  return {key:`other:${product||firstTok||'unknown'}`,title:c.clientLabel||'Browser / Other',isAlias:false};
+}
+
+function groupSharedClients(clients){
+  const map=new Map();
+  for(const c of clients){
+    const id=uaGroupIdentity(c);
+    let g=map.get(id.key);
+    if(!g){
+      g={
+        key:id.key,title:id.title,isAlias:id.isAlias,clientFamily:c.clientFamily,
+        clientLabel:c.clientLabel,format:c.format,items:[],totalPulls:0,
+        lastSeenAt:0,blockedCount:0,active24h:false,allBlocked:true,anyBlocked:false,
+        latestItem:c,
+      };
+      map.set(id.key,g);
+    }
+    g.items.push(c);
+    g.totalPulls+=(c.pullCount||0);
+    g.blockedCount+=(c.blockedCount||0);
+    if((c.lastSeenAt||0)>=g.lastSeenAt){g.lastSeenAt=c.lastSeenAt||0;g.latestItem=c;}
+    if(c.active24h)g.active24h=true;
+    if(c.blocked)g.anyBlocked=true;else g.allBlocked=false;
+  }
+  return [...map.values()].sort((a,b)=>(b.lastSeenAt-a.lastSeenAt)||(b.totalPulls-a.totalPulls));
+}
+
 function getProfiles(){
   if(!subsData)return [];
   if(Array.isArray(subsData.subscriptions)&&subsData.subscriptions.length)return subsData.subscriptions;
   return [{
-    id:'default',name:'我的VPS',enabled:true,tokenMask:subsData.tokenMask||'••••••••••••',
+    id:'default',name:'我的VPS',enabled:true,allowSharedLink:true,devices:[],tokenMask:subsData.tokenMask||'••••••••••••',
     tokenRotatedAt:subsData.tokenRotatedAt,scope:'all',nodeIds:[],upstreamIds:[],
     autoIncludeNew:true,orderMode:'global',customOrder:[],policy:subsData.policy||'demote',
     useGlobalTemplate:true,template:'',maxDevices:0,limitAction:'warn',
-    telemetry:{active24h:0,active7d:0,totalPulls:0,pulls24h:0,blockedDevices:0,limitBlocked24h:0,overLimit:false,lastPullAt:null,clients:[]},
+    telemetry:{active24h:0,active7d:0,namedCount:0,namedActive24h:0,disabledNamed:0,sharedActive24h:0,sharedClientsCount:0,totalPulls:0,pulls24h:0,blockedDevices:0,limitBlocked24h:0,overLimit:false,lastPullAt:null,activeDevices:[],clients:[]},
     preview:subsData.preview||[],stats:subsData.stats||{},
   }];
 }
@@ -1227,6 +1330,7 @@ function toast(msg){
 
 function resetSubsUI(){
   subsData=null;activeSubId=null;clientsSubId=null;tplDirty=false;subConfirmFn=null;dragNodeId=null;
+  clientsShowAddForm=false;clientsCreatedBanner=null;clientsExpandedDevices.clear();clientsExpandedGroups.clear();
   clearTimeout(tplTimer);
   if(clientsDrawer?.open)clientsDrawer.close();
   if($('#subNodesList'))$('#subNodesList').replaceChildren();
@@ -1496,8 +1600,13 @@ function renderSubExport(){
   const overLimit=!!tel.overLimit;
   const blockedDevs=tel.blockedDevices||0;
   const limitBlocked24h=tel.limitBlocked24h||0;
+  const allowShared=cur.allowSharedLink!==false;
+  const activeDevices=Array.isArray(tel.activeDevices)?tel.activeDevices:(cur.devices||[]);
   const devMetric=maxDev>0?`<strong>${active24h} / ${maxDev}</strong> 设备`:`<strong>${active24h}</strong> 设备`;
   const badges=[];
+  if(!allowShared){
+    badges.push('<span class="sub-client-badge"><span class="sub-dot ok"></span>仅限专属设备</span>');
+  }
   if(overLimit&&limitAct==='warn'){
     badges.push('<span class="sub-client-badge warn"><span class="sub-dot warn"></span>超出上限 · 仅预警</span>');
   }else if(maxDev>0&&limitAct==='block'){
@@ -1506,6 +1615,12 @@ function renderSubExport(){
   if(blockedDevs>0){
     badges.push(`<span class="sub-client-badge bad"><span class="sub-dot bad"></span>已拦截 ${blockedDevs} 台</span>`);
   }
+  const maxPills=5;
+  const devicePillsHtml=activeDevices.length?`<div class="sub-device-pills" aria-label="已命名设备状态">${activeDevices.slice(0,maxPills).map(d=>{
+    const dotCls=!d.enabled?'bad':d.status==='active'?'ok':d.status==='today'?'today':'muted';
+    const tip=d.exitLabel?`${d.name} · ${d.exitLabel}`:d.name;
+    return `<button type="button" class="sub-device-pill${d.enabled?'':' is-off'}" data-open-clients="${esc(cur.id)}" title="${esc(tip)}"><span class="sub-dot ${dotCls}"></span><span>${esc(d.name)}</span></button>`;
+  }).join('')}${activeDevices.length>maxPills?`<button type="button" class="sub-device-pill is-more" data-open-clients="${esc(cur.id)}">+${activeDevices.length-maxPills}</button>`:''}</div>`:'';
 
   $('#subExportBox').innerHTML=`<div class="sub-block">
     <div class="sub-block-head">
@@ -1520,15 +1635,19 @@ function renderSubExport(){
     </div>
     ${cur.enabled?'':'<div class="sub-callout">该订阅已停用，客户端拉取将返回 403；重新开启后立即恢复导出。</div>'}
     <div class="sub-client-strip${overLimit?' is-warn':''}">
-      <div class="sub-client-metrics">
-        <span class="sub-client-stat">24h ${devMetric}</span>
-        <span class="sub-meta-sep" aria-hidden="true">·</span>
-        <span class="sub-client-stat">累计拉取 <strong>${totalPulls}</strong> 次</span>
-        ${badges.join('')}
+      <div class="sub-client-strip-top">
+        <div class="sub-client-metrics">
+          <span class="sub-client-stat">24h ${devMetric}</span>
+          <span class="sub-meta-sep" aria-hidden="true">·</span>
+          <span class="sub-client-stat">累计拉取 <strong>${totalPulls}</strong> 次</span>
+          ${badges.join('')}
+        </div>
+        <button type="button" class="sub-edit-btn sub-clients-trigger" data-open-clients="${esc(cur.id)}">下游设备 <span class="chev" aria-hidden="true">›</span></button>
       </div>
-      <button type="button" class="sub-edit-btn sub-clients-trigger" data-open-clients="${esc(cur.id)}">下游设备 <span class="chev" aria-hidden="true">›</span></button>
+      ${devicePillsHtml}
     </div>
-    <div class="sub-export-list">${CLIENT_META.map(([key,title,desc])=>`<div class="sub-export-item">
+    ${allowShared?'':'<div class="sub-callout">共享总链接已关闭（拉取将返回 403），请在「下游设备」中为每台设备复制专属链接。</div>'}
+    <div class="sub-export-list${allowShared?'':' is-muted'}">${CLIENT_META.map(([key,title,desc])=>`<div class="sub-export-item">
       <div class="sub-export-label"><strong>${esc(title)}</strong><small>${esc(desc)}</small></div>
       <div class="sub-copybar">
         <span class="sub-url-masked" title="点击右侧按钮复制完整订阅链接">${esc(origin)}/sub/${esc(mask)}?client=${esc(key)}</span>
@@ -1536,10 +1655,10 @@ function renderSubExport(){
       </div>
     </div>`).join('')}</div>
     <div class="sub-token-bar">
-      <span>Token · ${rotated}</span>
+      <span>共享 Token · ${rotated}</span>
       <div class="sub-token-actions">
         <button type="button" data-open-tpl class="sub-btn-text">YAML 模板</button>
-        <button type="button" id="subRotateToken" data-sub-id="${esc(cur.id)}" class="sub-btn-text danger">刷新 Token</button>
+        <button type="button" id="subRotateToken" data-sub-id="${esc(cur.id)}" class="sub-btn-text danger">刷新共享 Token</button>
       </div>
     </div>
   </div>`;
@@ -1576,6 +1695,35 @@ function clientStatusHTML(c){
   return '<span class="sub-status"><span class="sub-dot muted"></span>历史设备</span>';
 }
 
+function renderRawClientRow(c,profileId,{nested=false}={}){
+  const displayTitle=c.alias?`${esc(c.alias)} <span class="sub-client-subname">${esc(c.clientLabel)}</span>`:esc(c.clientLabel);
+  return `<div class="sub-client-row${c.blocked?' is-blocked':''}${nested?' is-nested':''}">
+    <div class="sub-client-main">
+      <div class="sub-client-head">
+        <strong class="sub-client-label">${displayTitle}</strong>
+        <span class="sub-proto-sub">${esc(FORMAT_LABELS[c.format]||c.format)}</span>
+        ${clientStatusHTML(c)}
+      </div>
+      <div class="sub-client-meta">
+        ${exitBadgeHTML(c.exitLabel,c.exitKind,c.ip)}
+        <span class="sub-mono">${esc(c.ip)}</span>
+        <span class="sub-meta-sep" aria-hidden="true">·</span>
+        <span>拉取 ${c.pullCount} 次</span>
+        ${c.blockedCount?`<span class="sub-meta-sep" aria-hidden="true">·</span><span class="warn-txt">被拦 ${c.blockedCount} 次</span>`:''}
+        <span class="sub-meta-sep" aria-hidden="true">·</span>
+        <span title="${esc(stamp(c.lastSeenAt))}">${esc(relTime(c.lastSeenAt))}</span>
+      </div>
+      <div class="sub-client-ua" title="${esc(c.uaSummary)}">${esc(c.uaSummary)}</div>
+    </div>
+    <div class="sub-client-ops">
+      <button type="button" class="sub-btn-text sub-client-alias-btn" data-client-alias="${esc(c.deviceKey)}" data-alias-cur="${esc(c.alias||'')}" data-sub-id="${esc(profileId)}">${c.alias?'改别名':'设别名'}</button>
+      ${c.blocked
+        ?`<button type="button" class="sub-btn-ghost sub-client-act-btn" data-client-unblock="${esc(c.deviceKey)}" data-sub-id="${esc(profileId)}">解除拦截</button>`
+        :`<button type="button" class="sub-btn-ghost sub-client-act-btn danger" data-client-block="${esc(c.deviceKey)}" data-sub-id="${esc(profileId)}">拦截</button>`}
+    </div>
+  </div>`;
+}
+
 function renderClientsDrawer(){
   if(!clientsDrawer||!subsData)return;
   const profiles=getProfiles();
@@ -1583,59 +1731,207 @@ function renderClientsDrawer(){
   if(!profile){closeClientsDrawer();return;}
   clientsSubId=profile.id;
   const tel=profile.telemetry||{};
+  const namedDevices=Array.isArray(profile.devices)?profile.devices:[];
   const clients=tel.clients||[];
   const maxDev=profile.maxDevices||0;
   const limitAct=profile.limitAction==='block'?'block':'warn';
+  const allowShared=profile.allowSharedLink!==false;
   const active24h=tel.active24h??0;
   const active7d=tel.active7d??0;
+  const namedActive24h=tel.namedActive24h??0;
   const totalPulls=tel.totalPulls??0;
   const pulls24h=tel.pulls24h??0;
   const blockedDevs=tel.blockedDevices??0;
+  const disabledNamed=tel.disabledNamed??0;
   const limitBlocked24h=tel.limitBlocked24h??0;
 
   $('#clientsDrawerTitle').textContent=`下游设备 · ${profile.name}`;
   $('#clientsDrawerMeta').textContent=(maxDev>0?`24h 上限 ${maxDev} 台`:'不限设备数')+` · ${limitAct==='block'?'自动拦截 (Block)':'仅预警'}`;
 
   const kpiHtml=`<div class="clients-kpi-grid">
-    <div class="clients-kpi"><span>24h 活跃设备</span><strong class="${tel.overLimit?'warn-txt':''}">${active24h}${maxDev>0?` / ${maxDev}`:''}</strong></div>
-    <div class="clients-kpi"><span>7d 活跃设备</span><strong>${active7d}</strong></div>
+    <div class="clients-kpi"><span>24h 活跃设备</span><strong class="${tel.overLimit?'warn-txt':''}">${active24h}${maxDev>0?` / ${maxDev}`:''}</strong><small>7d ${active7d} 台</small></div>
+    <div class="clients-kpi"><span>已命名设备</span><strong>${namedDevices.length}</strong><small>24h 活跃 ${namedActive24h} 台</small></div>
     <div class="clients-kpi"><span>累计拉取</span><strong>${totalPulls}</strong><small>24h ${pulls24h} 次</small></div>
-    <div class="clients-kpi"><span>拦截状态</span><strong class="${blockedDevs||limitBlocked24h?'bad-txt':''}">${blockedDevs} 台</strong><small>24h 超限拦 ${limitBlocked24h} 次</small></div>
+    <div class="clients-kpi"><span>拦截 / 停用</span><strong class="${blockedDevs||disabledNamed||limitBlocked24h?'bad-txt':''}">${blockedDevs+disabledNamed} 台</strong><small>24h 超限拦 ${limitBlocked24h} 次</small></div>
   </div>`;
 
-  const listHtml=clients.length?`<div class="clients-list">${clients.map(c=>`<div class="sub-client-row${c.blocked?' is-blocked':''}">
-    <div class="sub-client-main">
-      <div class="sub-client-head">
-        <strong class="sub-client-label">${esc(c.clientLabel)}</strong>
-        <span class="sub-proto-sub">${esc(FORMAT_LABELS[c.format]||c.format)}</span>
-        ${clientStatusHTML(c)}
-      </div>
-      <div class="sub-client-meta">
-        <span class="sub-mono">${esc(c.ip)}</span>
-        <span class="sub-meta-sep" aria-hidden="true">·</span>
-        <span>拉取 ${c.pullCount} 次</span>
-        ${c.blockedCount?`<span class="sub-meta-sep" aria-hidden="true">·</span><span class="warn-txt">被拦 ${c.blockedCount} 次</span>`:''}
-        <span class="sub-meta-sep" aria-hidden="true">·</span>
-        <span>最近 ${stamp(c.lastSeenAt)}</span>
-      </div>
-      <div class="sub-client-ua" title="${esc(c.uaSummary)}">${esc(c.uaSummary)}</div>
+  // Post-create highlight banner for immediate one-click copy
+  const createdBannerHtml=(clientsCreatedBanner&&clientsCreatedBanner.subId===profile.id)?`<div class="dev-created-banner">
+    <div class="dev-created-head">
+      <div><strong>「${esc(clientsCreatedBanner.name)}」专属链接已生成</strong><p class="sub-muted">点击下方格式切换或直接一键复制导入客户端</p></div>
+      <button type="button" class="sub-btn-text" data-dismiss-created>收起</button>
     </div>
-    <div class="sub-client-ops">
-      ${c.blocked
-        ?`<button type="button" class="sub-btn-ghost sub-client-act-btn" data-client-unblock="${esc(c.deviceKey)}" data-sub-id="${esc(profile.id)}">解除拦截</button>`
-        :`<button type="button" class="sub-btn-ghost sub-client-act-btn danger" data-client-block="${esc(c.deviceKey)}" data-sub-id="${esc(profile.id)}">拦截</button>`}
+    <div class="dev-fmt-chips" role="group" aria-label="选择客户端格式">${DEVICE_HINT_OPTIONS.map(([k])=>`<button type="button" class="dev-fmt-chip" data-created-fmt="${esc(k)}" aria-pressed="${clientsCreatedBanner.client===k}">${esc(FORMAT_LABELS[k]||k)}</button>`).join('')}</div>
+    <div class="sub-copybar">
+      <span class="sub-url-masked" title="点击右侧按钮复制专属订阅链接">${esc(clientsCreatedBanner.url)}</span>
+      <button type="button" class="sub-copy-btn" data-copy-created-url>复制专属链接</button>
     </div>
-  </div>`).join('')}</div>`:`<div class="sub-empty">
-    <strong>暂无下游拉取记录</strong>
-    <p>客户端通过当前订阅链接拉取后，将在此实时记录来源 IP、客户端类型与拉取频次。</p>
+  </div>`:'';
+
+  // Inline Add Device Form
+  const addFormHtml=clientsShowAddForm?`<form id="clientsAddDeviceForm" class="dev-add-panel" autocomplete="off">
+    <div class="dev-add-grid">
+      <label>设备名称<input name="name" required maxlength="48" placeholder="例如：软路由 OpenClash / Mac Shadowrocket"></label>
+      <label>默认客户端格式<select name="clientHint">${DEVICE_HINT_OPTIONS.map(([k,lbl])=>`<option value="${esc(k)}">${esc(lbl)}</option>`).join('')}</select></label>
+    </div>
+    <label class="dev-add-note">备注（可选）<input name="note" maxlength="80" placeholder="例如：客厅主路由 / 随身手机"></label>
+    <div class="dev-add-actions">
+      <button type="button" class="sub-btn-ghost" data-cancel-add-dev>取消</button>
+      <button type="submit" id="clientsAddDeviceSubmit" class="sub-btn-primary">创建并生成专属链接</button>
+    </div>
+  </form>`:'';
+
+  // Section 1: Named Devices (Primary)
+  const namedCardsHtml=namedDevices.length?`<div class="named-devices-list">${namedDevices.map(dev=>{
+    const expanded=clientsExpandedDevices.has(dev.id);
+    const exits=Array.isArray(dev.recentExits)?dev.recentExits:[];
+    const hintFmt=dev.clientHint||'auto';
+    const clientBadge=dev.lastClientLabel?`<span class="sub-proto-sub">${esc(dev.lastClientLabel)}</span>`:`<span class="sub-proto-sub">${esc(FORMAT_LABELS[hintFmt]||hintFmt)}</span>`;
+    const exitsHtml=(expanded&&exits.length)?`<div class="dev-exits-tray">
+      <div class="dev-exits-title">最近出口 IP 轨迹（按出口去重，最多保留 8 条）</div>
+      ${exits.map(ex=>`<div class="dev-exit-row">
+        <div class="dev-exit-left">${exitBadgeHTML(ex.exitLabel,ex.exitKind,ex.ip,ex.isNewExit)}<span class="sub-mono">${esc(ex.ip)}</span></div>
+        <div class="dev-exit-right"><span>${ex.pullCount} 次</span><span class="sub-meta-sep" aria-hidden="true">·</span><span title="${esc(stamp(ex.lastSeenAt))}">${esc(relTime(ex.lastSeenAt))}</span></div>
+      </div>`).join('')}
+    </div>`:'';
+    return `<div class="named-dev-card${dev.enabled?'':' is-disabled'}" data-dev-id="${esc(dev.id)}">
+      <div class="named-dev-top">
+        <div class="named-dev-ident">
+          <div class="named-dev-title-line">
+            <strong class="named-dev-name">${esc(dev.name)}</strong>
+            ${namedDeviceStatusHTML(dev)}
+            ${dev.note?`<span class="named-dev-note">${esc(dev.note)}</span>`:''}
+          </div>
+          <div class="named-dev-meta">
+            ${clientBadge}
+            ${exitBadgeHTML(dev.exitLabel,dev.exitKind,dev.lastIp,dev.isNewExit)}
+            <span class="sub-meta-sep" aria-hidden="true">·</span>
+            <span>拉取 <strong>${dev.pullCount}</strong> 次</span>
+            ${dev.blockedCount?`<span class="sub-meta-sep" aria-hidden="true">·</span><span class="warn-txt">被拦 ${dev.blockedCount} 次</span>`:''}
+            <span class="sub-meta-sep" aria-hidden="true">·</span>
+            <span title="${dev.lastSeenAt?esc(stamp(dev.lastSeenAt)):''}">${esc(relTime(dev.lastSeenAt))}</span>
+          </div>
+        </div>
+        <button type="button" class="sub-toggle" role="switch" aria-checked="${dev.enabled?'true':'false'}" aria-label="${dev.enabled?'停用':'启用'} ${esc(dev.name)}" data-dev-toggle="${esc(dev.id)}" data-sub-id="${esc(profile.id)}"></button>
+      </div>
+      <div class="named-dev-actions">
+        <div class="named-dev-copy-group">
+          <select class="dev-fmt-select" data-dev-fmt="${esc(dev.id)}" aria-label="选择 ${esc(dev.name)} 的复制格式">
+            ${DEVICE_HINT_OPTIONS.map(([k])=>`<option value="${esc(k)}" ${hintFmt===k?'selected':''}>${esc(FORMAT_LABELS[k]||k)}</option>`).join('')}
+          </select>
+          <button type="button" class="sub-btn-ghost dev-act-btn is-copy" data-dev-copy="${esc(dev.id)}" data-sub-id="${esc(profile.id)}">复制链接</button>
+        </div>
+        <div class="named-dev-ops">
+          ${exits.length?`<button type="button" class="sub-btn-text dev-act-btn" data-dev-exits="${esc(dev.id)}">${expanded?'收起轨迹':`出口轨迹 (${exits.length})`}</button>`:''}
+          <button type="button" class="sub-btn-text dev-act-btn" data-dev-edit="${esc(dev.id)}" data-sub-id="${esc(profile.id)}">编辑</button>
+          <button type="button" class="sub-btn-text dev-act-btn" data-dev-rotate="${esc(dev.id)}" data-sub-id="${esc(profile.id)}">轮换</button>
+          <button type="button" class="sub-btn-text danger dev-act-btn" data-dev-del="${esc(dev.id)}" data-sub-id="${esc(profile.id)}">删除</button>
+        </div>
+      </div>
+      ${exitsHtml}
+    </div>`;
+  }).join('')}</div>`:`<div class="sub-empty named-dev-empty">
+    <strong>尚未创建设备专属链接</strong>
+    <p>为每台常用设备（如软路由 OpenClash、Mac Shadowrocket、手机）分配独立链接，切换 IPv4/IPv6 或代理出口也不再分裂成多行，一眼看清谁在用。</p>
   </div>`;
 
-  $('#clientsDrawerBody').innerHTML=kpiHtml+listHtml;
+  const namedSectionHtml=`<section class="clients-section">
+    <div class="clients-sec-head">
+      <div class="clients-sec-title">
+        <h3>已命名设备</h3>
+        <span class="surface-count">${namedDevices.length}</span>
+      </div>
+      <button type="button" id="clientsAddDeviceBtn" class="sub-btn-primary">${clientsShowAddForm?'收起表单':'＋ 添加设备'}</button>
+    </div>
+    ${createdBannerHtml}
+    ${addFormHtml}
+    ${namedCardsHtml}
+  </section>`;
+
+  // Section 2: Shared Total Link Records (Compatible Transition Area)
+  let sharedListHtml='';
+  if(!clients.length){
+    sharedListHtml=`<div class="sub-empty">
+      <strong>暂无共享总链接拉取记录</strong>
+      <p>通过共享总链接拉取的未命名客户端将显示在此；全部设备迁移到专属链接后可关闭上方开关。</p>
+    </div>`;
+  }else if(clientsViewMode==='raw'){
+    sharedListHtml=`<div class="clients-list">${clients.map(c=>renderRawClientRow(c,profile.id)).join('')}</div>`;
+  }else{
+    const groups=groupSharedClients(clients);
+    sharedListHtml=`<div class="clients-list">${groups.map(g=>{
+      if(g.items.length===1)return renderRawClientRow(g.items[0],profile.id);
+      const isOpen=clientsExpandedGroups.has(g.key);
+      const latest=g.latestItem||g.items[0];
+      const statusHtml=g.allBlocked
+        ?'<span class="sub-status bad"><span class="sub-dot bad"></span>已拦截</span>'
+        :g.anyBlocked
+        ?'<span class="sub-status warn"><span class="sub-dot warn"></span>部分拦截</span>'
+        :g.active24h
+        ?'<span class="sub-status ok"><span class="sub-dot ok"></span>24h 活跃</span>'
+        :'<span class="sub-status"><span class="sub-dot muted"></span>历史设备</span>';
+      const groupKeys=g.items.map(x=>x.deviceKey).join(',');
+      return `<div class="sub-client-group">
+        <div class="sub-client-row is-grouped">
+          <div class="sub-client-main">
+            <div class="sub-client-head">
+              <strong class="sub-client-label">${esc(g.title)}${g.isAlias?` <span class="sub-client-subname">${esc(g.clientLabel)}</span>`:''}</strong>
+              <span class="sub-proto-sub">${esc(FORMAT_LABELS[g.format]||g.format)}</span>
+              ${statusHtml}
+            </div>
+            <div class="sub-client-meta">
+              <span class="client-merge-pill">已合并 ${g.items.length} 个出口</span>
+              ${exitBadgeHTML(latest.exitLabel,latest.exitKind,latest.ip)}
+              <span class="sub-meta-sep" aria-hidden="true">·</span>
+              <span>累计 ${g.totalPulls} 次</span>
+              <span class="sub-meta-sep" aria-hidden="true">·</span>
+              <span>最近于 ${esc(relTime(g.lastSeenAt))}</span>
+            </div>
+          </div>
+          <div class="sub-client-ops">
+            <button type="button" class="sub-btn-text sub-client-alias-btn" data-group-alias="${esc(groupKeys)}" data-alias-cur="${esc(g.isAlias?g.title:'')}" data-sub-id="${esc(profile.id)}">${g.isAlias?'改别名':'设别名'}</button>
+            <button type="button" class="sub-btn-ghost sub-client-act-btn" data-toggle-group="${esc(g.key)}">${isOpen?'收起明细':`展开 (${g.items.length})`}</button>
+          </div>
+        </div>
+        ${isOpen?`<div class="client-group-details">${g.items.map(item=>renderRawClientRow(item,profile.id,{nested:true})).join('')}</div>`:''}
+      </div>`;
+    }).join('')}</div>`;
+  }
+
+  const sharedSectionHtml=`<section class="clients-section is-shared">
+    <div class="clients-sec-head">
+      <div class="clients-sec-title">
+        <h3>共享总链接访问记录</h3>
+        <span class="surface-count">${clients.length}</span>
+      </div>
+      <div class="clients-view-seg" role="group" aria-label="共享记录视图切换">
+        <button type="button" data-clients-view="grouped" aria-pressed="${clientsViewMode==='grouped'}">按客户端聚合</button>
+        <button type="button" data-clients-view="raw" aria-pressed="${clientsViewMode==='raw'}">全部原始明细</button>
+      </div>
+    </div>
+    <div class="clients-shared-bar">
+      <div class="clients-shared-copy">
+        <strong>允许共享总链接</strong>
+        <p class="sub-muted">全部设备迁移到专属链接后可关闭此开关，关闭后共享总链接将立即返回 403。</p>
+      </div>
+      <button type="button" class="sub-toggle" role="switch" aria-checked="${allowShared?'true':'false'}" aria-label="允许共享总链接" data-toggle-shared="${esc(profile.id)}"></button>
+    </div>
+    ${sharedListHtml}
+  </section>`;
+
+  $('#clientsDrawerBody').innerHTML=kpiHtml+namedSectionHtml+sharedSectionHtml;
 }
 
 function openClientsDrawer(subId){
   if(!subsData||!clientsDrawer)return;
-  clientsSubId=subId||activeProfile()?.id||null;
+  const target=subId||activeProfile()?.id||null;
+  if(clientsSubId!==target){
+    clientsShowAddForm=false;
+    clientsCreatedBanner=null;
+    clientsExpandedDevices.clear();
+    clientsExpandedGroups.clear();
+  }
+  clientsSubId=target;
   renderClientsDrawer();
   if(!clientsDrawer.open)clientsDrawer.showModal();
   const body=$('#clientsDrawerBody');
@@ -1644,6 +1940,43 @@ function openClientsDrawer(subId){
 
 function closeClientsDrawer(){
   if(clientsDrawer?.open)clientsDrawer.close();
+}
+
+function openDeviceEditModal(subId,dev){
+  if(!dev)return;
+  closeClientsDrawer();
+  openDialog('sub-modal',`编辑命名设备 · ${dev.name}`,`<form id="subForm" data-sub-mode="edit-device" data-sub-id="${esc(subId)}" data-edit-id="${esc(dev.id)}" autocomplete="off">
+    <div class="sub-fields">
+      <label>设备名称<input name="name" required maxlength="48" value="${esc(dev.name)}" placeholder="例如：软路由 OpenClash"></label>
+      <label>默认客户端格式<select name="clientHint">${DEVICE_HINT_OPTIONS.map(([k,lbl])=>`<option value="${esc(k)}" ${(dev.clientHint||'auto')===k?'selected':''}>${esc(lbl)}</option>`).join('')}</select></label>
+      <label>备注（可选）<input name="note" maxlength="80" value="${esc(dev.note||'')}" placeholder="例如：客厅主路由"></label>
+      <label class="sub-check"><input type="checkbox" name="enabled" ${dev.enabled?'checked':''}>启用该设备专属链接（关闭后拉取立即返回 403）</label>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions">
+      <div class="sub-modal-right">
+        <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+        <button type="submit" id="subSaveBtn" class="sub-btn-primary">保存设备</button>
+      </div>
+    </div>
+  </form>`);
+}
+
+function openAliasModal(subId,deviceKeys,currentAlias=''){
+  closeClientsDrawer();
+  openDialog('sub-modal','设置设备别名',`<form id="subForm" data-sub-mode="set-alias" data-sub-id="${esc(subId)}" data-device-keys="${esc(deviceKeys.join(','))}" autocomplete="off">
+    <div class="sub-fields">
+      <label>自定义别名（留空则清除）<input name="alias" maxlength="48" value="${esc(currentAlias)}" placeholder="例如：卧室 iPad / 公司笔记本"></label>
+      <span class="sub-field-note">拥有相同别名的未命名共享记录将自动合并显示并统一计入活跃设备数。</span>
+    </div>
+    <p id="notice" role="alert" hidden></p>
+    <div class="sub-modal-actions">
+      <div class="sub-modal-right">
+        <button type="button" class="sub-btn-ghost" data-cancel>取消</button>
+        <button type="submit" id="subSaveBtn" class="sub-btn-primary">保存别名</button>
+      </div>
+    </div>
+  </form>`);
 }
 
 function promptRotateToken(subId){
@@ -2155,28 +2488,59 @@ async function submitSubForm(e){
       if(subsData.changed)activeSubId=subsData.changed;
       tplDirty=false;
       modal.close();renderSubs();toast(mode==='add-profile'?'新订阅已创建并生成独立 Token':'订阅配置已更新');
+    }else if(mode==='edit-device'){
+      const sid=f.dataset.subId;
+      subsData=await subApi('devices',{
+        action:'edit',
+        subId:sid==='default'?undefined:sid,
+        deviceId:f.dataset.editId,
+        name:fd.get('name')||'',
+        clientHint:fd.get('clientHint')||'auto',
+        note:fd.get('note')||'',
+        enabled:fd.has('enabled'),
+      });
+      modal.close();renderSubs();openClientsDrawer(sid);toast('设备信息已更新');
+    }else if(mode==='set-alias'){
+      const sid=f.dataset.subId;
+      const keys=String(f.dataset.deviceKeys||'').split(',').filter(Boolean);
+      const alias=String(fd.get('alias')||'').trim();
+      subsData=await subApi('clients',{
+        action:'alias',
+        subId:sid==='default'?undefined:sid,
+        deviceKeys:keys,
+        alias,
+      });
+      modal.close();renderSubs();openClientsDrawer(sid);toast(alias?`已设置别名「${alias}」`:'已清除设备别名');
     }
   }catch(err){warn(err.message);}
   finally{subBusy=false;if(btn)btn.disabled=false;}
 }
 
-async function copyExportUrl(client,subId){
+async function copyRawTextWithFallback(url,title){
+  if(navigator.clipboard?.writeText){
+    try{
+      await navigator.clipboard.writeText(url);
+      toast(`已复制 ${title}`);
+      return;
+    }catch{}
+  }
+  closeClientsDrawer();
+  openDialog('sub-modal',`复制 ${title}`,`<p>浏览器未授予剪贴板权限，请手动全选下方链接复制（关闭弹窗后立即清除）：</p>
+    <div class="sub-copy-box">${esc(url)}</div>
+    <div class="sub-modal-actions"><div class="sub-modal-right"><button type="button" data-done class="sub-btn-primary">完成</button></div></div>`);
+}
+
+async function copyExportUrl(client,subId,deviceId=null,deviceName=''){
   try{
     const cur=activeProfile();
     const targetId=subId||cur?.id||null;
-    const {url}=await subApi('export-url',{client,subId:targetId});
-    const labelMap={shadowrocket:'Shadowrocket / V2Ray',clash:'Clash / Mihomo',surge:'Surge',singbox:'Sing-box'};
+    const payload={client,subId:targetId==='default'?undefined:targetId};
+    if(deviceId)payload.deviceId=deviceId;
+    const {url}=await subApi('export-url',payload);
+    const labelMap={auto:'自适应',shadowrocket:'Shadowrocket / V2Ray',clash:'Clash / Mihomo',surge:'Surge',singbox:'Sing-box'};
     const label=labelMap[client]||client;
-    if(navigator.clipboard?.writeText){
-      try{
-        await navigator.clipboard.writeText(url);
-        toast(`已复制 ${label} 订阅链接`);
-        return;
-      }catch{}
-    }
-    openDialog('sub-modal',`复制 ${label} 订阅链接`,`<p>浏览器未授予剪贴板权限，请手动全选下方链接复制（关闭弹窗后立即清除）：</p>
-      <div class="sub-copy-box">${esc(url)}</div>
-      <div class="sub-modal-actions"><div class="sub-modal-right"><button type="button" data-done class="sub-btn-primary">完成</button></div></div>`);
+    const title=deviceName?`「${deviceName}」${label} 专属链接`:`${label} 订阅链接`;
+    await copyRawTextWithFallback(url,title);
   }catch(e){toast('获取链接失败：'+e.message);}
 }
 
@@ -2235,10 +2599,185 @@ $('#tplDrawerClose').onclick=closeTplDrawer;
 tplDrawer.onclick=e=>{if(e.target===tplDrawer)closeTplDrawer();};
 $('#clientsDrawerClose').onclick=closeClientsDrawer;
 clientsDrawer.onclick=e=>{if(e.target===clientsDrawer)closeClientsDrawer();};
+$('#clientsDrawerBody').addEventListener('submit',async e=>{
+  const f=e.target.closest('#clientsAddDeviceForm');
+  if(!f)return;
+  e.preventDefault();
+  if(subBusy)return;
+  const fd=new FormData(f);
+  const name=String(fd.get('name')||'').trim();
+  const clientHint=String(fd.get('clientHint')||'auto');
+  const note=String(fd.get('note')||'').trim();
+  if(!name)return;
+  const sid=clientsSubId||activeProfile()?.id;
+  const btn=$('#clientsAddDeviceSubmit');
+  subBusy=true;
+  if(btn)btn.disabled=true;
+  try{
+    subsData=await subApi('devices',{
+      action:'add',
+      subId:sid==='default'?undefined:sid,
+      name,
+      clientHint,
+      note,
+    });
+    const newId=subsData.changed;
+    clientsShowAddForm=false;
+    if(newId){
+      const {url,client}=await subApi('export-url',{
+        subId:sid==='default'?undefined:sid,
+        deviceId:newId,
+        client:clientHint,
+      });
+      clientsCreatedBanner={subId:sid,deviceId:newId,name,client:client||clientHint,url};
+    }
+    renderSubs();
+    toast(`已创建「${name}」专属链接`);
+  }catch(err){toast(err.message);}
+  finally{subBusy=false;if(btn)btn.disabled=false;}
+});
+
 $('#clientsDrawerBody').onclick=async e=>{
   const b=e.target.closest('button');
-  if(!b||subBusy)return;
-  const subId=b.dataset.subId||clientsSubId;
+  if(!b)return;
+  const subId=b.dataset.subId||clientsSubId||activeProfile()?.id;
+  const curProfile=getProfiles().find(p=>p.id===subId)||activeProfile();
+  if(b.id==='clientsAddDeviceBtn'){
+    clientsShowAddForm=!clientsShowAddForm;
+    renderClientsDrawer();
+    if(clientsShowAddForm)$('#clientsAddDeviceForm input[name="name"]')?.focus();
+    return;
+  }
+  if(b.hasAttribute('data-cancel-add-dev')){
+    clientsShowAddForm=false;
+    renderClientsDrawer();
+    return;
+  }
+  if(b.hasAttribute('data-dismiss-created')){
+    clientsCreatedBanner=null;
+    renderClientsDrawer();
+    return;
+  }
+  if(b.dataset.createdFmt&&clientsCreatedBanner){
+    try{
+      const fmt=b.dataset.createdFmt;
+      const {url}=await subApi('export-url',{
+        subId:clientsCreatedBanner.subId==='default'?undefined:clientsCreatedBanner.subId,
+        deviceId:clientsCreatedBanner.deviceId,
+        client:fmt,
+      });
+      clientsCreatedBanner={...clientsCreatedBanner,client:fmt,url};
+      renderClientsDrawer();
+    }catch(err){toast(err.message);}
+    return;
+  }
+  if(b.hasAttribute('data-copy-created-url')&&clientsCreatedBanner){
+    const label=FORMAT_LABELS[clientsCreatedBanner.client]||clientsCreatedBanner.client;
+    await copyRawTextWithFallback(clientsCreatedBanner.url,`「${clientsCreatedBanner.name}」${label} 专属链接`);
+    return;
+  }
+  if(b.dataset.clientsView){
+    clientsViewMode=b.dataset.clientsView==='raw'?'raw':'grouped';
+    renderClientsDrawer();
+    return;
+  }
+  if(b.dataset.devExits){
+    const did=b.dataset.devExits;
+    if(clientsExpandedDevices.has(did))clientsExpandedDevices.delete(did);
+    else clientsExpandedDevices.add(did);
+    renderClientsDrawer();
+    return;
+  }
+  if(b.dataset.toggleGroup){
+    const gk=b.dataset.toggleGroup;
+    if(clientsExpandedGroups.has(gk))clientsExpandedGroups.delete(gk);
+    else clientsExpandedGroups.add(gk);
+    renderClientsDrawer();
+    return;
+  }
+  if(b.dataset.devCopy){
+    const did=b.dataset.devCopy;
+    const dev=(curProfile?.devices||[]).find(d=>d.id===did);
+    const sel=$(`#clientsDrawerBody select[data-dev-fmt="${CSS.escape(did)}"]`);
+    const fmt=sel?.value||dev?.clientHint||'auto';
+    await copyExportUrl(fmt,subId,did,dev?.name||'');
+    return;
+  }
+  if(b.dataset.devEdit){
+    const dev=(curProfile?.devices||[]).find(d=>d.id===b.dataset.devEdit);
+    if(dev)openDeviceEditModal(subId,dev);
+    return;
+  }
+  if(b.dataset.devRotate){
+    const dev=(curProfile?.devices||[]).find(d=>d.id===b.dataset.devRotate);
+    if(!dev)return;
+    closeClientsDrawer();
+    openSubConfirm(
+      '轮换设备专属链接',
+      `确认为「${esc(dev.name)}」生成新的专属链接？<strong>该设备旧链接将立即失效</strong>，不影响其他设备或共享总链接。`,
+      '确认轮换',
+      async()=>{
+        subsData=await subApi('devices',{action:'rotate',subId:subId==='default'?undefined:subId,deviceId:dev.id,confirm:true});
+        const {url,client}=await subApi('export-url',{subId:subId==='default'?undefined:subId,deviceId:dev.id,client:dev.clientHint||'auto'});
+        clientsCreatedBanner={subId,deviceId:dev.id,name:dev.name,client:client||dev.clientHint||'auto',url};
+        renderSubs();
+        openClientsDrawer(subId);
+        toast(`「${dev.name}」专属链接已轮换`);
+      }
+    );
+    return;
+  }
+  if(b.dataset.devDel){
+    const dev=(curProfile?.devices||[]).find(d=>d.id===b.dataset.devDel);
+    if(!dev)return;
+    closeClientsDrawer();
+    openSubConfirm(
+      '删除命名设备',
+      `确认删除设备「${esc(dev.name)}」？删除后该设备的专属链接将立即返回 403 且不可恢复。`,
+      '确认删除',
+      async()=>{
+        subsData=await subApi('devices',{action:'remove',subId:subId==='default'?undefined:subId,deviceId:dev.id,confirm:true});
+        if(clientsCreatedBanner?.deviceId===dev.id)clientsCreatedBanner=null;
+        renderSubs();
+        openClientsDrawer(subId);
+        toast(`已删除设备「${dev.name}」`);
+      }
+    );
+    return;
+  }
+  if(b.dataset.clientAlias){
+    openAliasModal(subId,[b.dataset.clientAlias],b.dataset.aliasCur||'');
+    return;
+  }
+  if(b.dataset.groupAlias){
+    const keys=b.dataset.groupAlias.split(',').filter(Boolean);
+    if(keys.length)openAliasModal(subId,keys,b.dataset.aliasCur||'');
+    return;
+  }
+  if(subBusy)return;
+  if(b.dataset.devToggle){
+    const did=b.dataset.devToggle;
+    subBusy=true;b.disabled=true;
+    try{
+      subsData=await subApi('devices',{action:'toggle',subId:subId==='default'?undefined:subId,deviceId:did});
+      renderSubs();
+      const updated=(getProfiles().find(p=>p.id===subId)?.devices||[]).find(d=>d.id===did);
+      toast(updated?.enabled?`已启用「${updated.name}」`:`已停用「${updated?.name||'设备'}」（拉取将返回 403）`);
+    }catch(err){toast(err.message);}
+    finally{subBusy=false;}
+    return;
+  }
+  if(b.dataset.toggleShared){
+    const nextVal=b.getAttribute('aria-checked')!=='true';
+    subBusy=true;b.disabled=true;
+    try{
+      subsData=await subApi('clients',{action:'set_shared',subId:subId==='default'?undefined:subId,allowSharedLink:nextVal});
+      renderSubs();
+      toast(nextVal?'已重新开启共享总链接':'已关闭共享总链接（仅命名设备专属链接可用）');
+    }catch(err){toast(err.message);}
+    finally{subBusy=false;}
+    return;
+  }
   if(b.dataset.clientBlock||b.dataset.clientUnblock){
     const action=b.dataset.clientBlock?'block':'unblock';
     const deviceKey=b.dataset.clientBlock||b.dataset.clientUnblock;
@@ -2720,16 +3259,29 @@ function resetAuthUI(){
 }
 
 function applyLoginAuthMeta(){
+  const loginForm=$('#login');
   const pwGroup=$('#loginPasswordGroup'),pkBox=$('#loginPasskeyBox');
   const pkDiv=$('#loginPasskeyDivider'),pkBtn=$('#passkeyLoginBtn'),pkNote=$('#loginPasskeyOnlyNote');
+  const pkProviders=$('#loginPasskeyProviders'),pill=$('#loginStatusPill'),pillText=$('#loginStatusPillText');
   if(!pwGroup||!pkBox)return;
   const showPk=!!authMeta.passkeyEnabled;
   const showPw=authMeta.passwordEnabled!==false||!showPk;
+  const pkOnly=showPk&&!showPw;
   pwGroup.hidden=!showPw;
   pkBox.hidden=!showPk;
   if(pkDiv)pkDiv.hidden=!showPw;
   if(pkNote)pkNote.hidden=showPw;
-  if(pkBtn)pkBtn.classList.toggle('is-primary',!showPw);
+  if(pkProviders)pkProviders.hidden=!pkOnly;
+  if(loginForm)loginForm.classList.toggle('is-passkey-only',pkOnly);
+  if(pkBtn){
+    pkBtn.classList.toggle('is-primary',pkOnly);
+    const lbl=pkBtn.querySelector('.login-pk-label');
+    if(lbl&&!pkBtn.classList.contains('is-loading')){
+      lbl.textContent=pkOnly?'使用通行密钥登录':'使用通行密钥免密登录';
+    }
+  }
+  if(pill)pill.classList.toggle('is-passkey',showPk);
+  if(pillText)pillText.textContent=showPk?'PASSKEY PROTECTED':'ENCRYPTED VAULT';
 }
 
 async function loadAuthMeta(){
@@ -2782,6 +3334,8 @@ function showTotpStep(challenge){
 async function startPasskeyLogin(){
   const btn=$('#passkeyLoginBtn');
   if(!btn||btn.disabled)return;
+  const lbl=btn.querySelector('.login-pk-label');
+  const origLabel=lbl?.textContent||'使用通行密钥登录';
   $('#error').hidden=true;
   if(!window.PublicKeyCredential||!navigator.credentials?.get){
     $('#error').textContent='当前浏览器或连接环境不支持通行密钥（需 HTTPS 或 localhost）';
@@ -2789,7 +3343,8 @@ async function startPasskeyLogin(){
     return;
   }
   cancelPendingPoll();
-  btn.disabled=true;
+  btn.disabled=true;btn.classList.add('is-loading');
+  if(lbl)lbl.textContent='正在验证通行密钥…';
   try{
     const optRes=await fetch('/gate/auth/passkey/login/options',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(REQ_TIMEOUT_MS)});
     const opts=await optRes.json().catch(()=>({}));
@@ -2844,7 +3399,9 @@ async function startPasskeyLogin(){
     $('#error').textContent=isTimeoutErr(err)||err instanceof TypeError?describeNetError(err):(err?.message||'通行密钥登录失败');
     $('#error').hidden=false;
   }finally{
-    btn.disabled=false;
+    btn.disabled=false;btn.classList.remove('is-loading');
+    if(lbl)lbl.textContent=origLabel;
+    applyLoginAuthMeta();
   }
 }
 
@@ -3156,8 +3713,11 @@ if($('#totpForm'))$('#totpForm').onsubmit=async e=>{
   e.preventDefault();
   const btn=$('#totpSubmit');
   if(!btn||btn.disabled)return;
+  const lbl=btn.querySelector('.login-btn-label');
   cancelPendingPoll();
-  btn.disabled=true;$('#totpError').hidden=true;
+  btn.disabled=true;btn.classList.add('is-loading');
+  if(lbl)lbl.textContent='正在验证…';
+  $('#totpError').hidden=true;
   try{
     const r=await fetch('/gate/auth/totp/verify',{
       method:'POST',
@@ -3186,7 +3746,7 @@ if($('#totpForm'))$('#totpForm').onsubmit=async e=>{
   }catch(err){
     $('#totpError').textContent=describeNetError(err);
     $('#totpError').hidden=false;
-  }finally{btn.disabled=false;}
+  }finally{btn.disabled=false;btn.classList.remove('is-loading');if(lbl)lbl.textContent='验证并登录';}
 };
 if($('#authSecurityBody'))$('#authSecurityBody').onclick=async e=>{
   const b=e.target.closest('button');
