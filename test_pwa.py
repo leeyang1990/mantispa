@@ -188,7 +188,7 @@ class PwaHttpTests(unittest.TestCase):
         # PNG icons without login cookie (bare and cache-busted, even with cross-site Sec-Fetch-Site)
         for filename, expected_size in EXPECTED_ICONS.items():
             disk_bytes = (STATIC / filename).read_bytes()
-            for req_path in ('/' + filename, '/' + filename + '?v=1.6.1'):
+            for req_path in ('/' + filename, '/' + filename + '?v=1.6.2'):
                 res, body = self._req(port, 'GET', req_path, headers={'Sec-Fetch-Site': 'cross-site'})
                 self.assertEqual(res.status, 200)
                 self.assertEqual(res.getheader('Content-Type'), 'image/png')
@@ -252,7 +252,7 @@ class PwaHttpTests(unittest.TestCase):
             self.assertEqual(res.getheader('Service-Worker-Allowed'), '/')
 
             for filename in EXPECTED_ICONS:
-                for req_path in ('/' + filename, '/' + filename + '?v=1.6.1'):
+                for req_path in ('/' + filename, '/' + filename + '?v=1.6.2'):
                     res, body = self._req(
                         port, 'GET', req_path,
                         headers={**proxy_headers, 'Sec-Fetch-Site': 'cross-site'},
