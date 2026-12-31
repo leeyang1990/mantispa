@@ -98,6 +98,51 @@ class Counting(unittest.TestCase):
                 at = epoch(today+'T12:00:00+00:00')
                 self.assertEqual(a.period(at,28,a.UTC)[1],following)
 
+    def test_clamped_reset_days_29_30_31_and_boundaries(self):
+        cases = [
+            # (reset_day, iso_at, expected_start_iso, expected_next_date, zone)
+            (31, '2026-12-31T00:00:00+00:00', '2026-12-31T00:00:00+00:00', '2027-01-31', a.UTC),
+            (31, '2026-12-31T12:00:00+00:00', '2026-12-31T00:00:00+00:00', '2027-01-31', a.UTC),
+            (31, '2027-01-30T23:59:59+00:00', '2026-12-31T00:00:00+00:00', '2027-01-31', a.UTC),
+            (31, '2027-01-31T00:00:00+00:00', '2027-01-31T00:00:00+00:00', '2027-02-28', a.UTC),
+            (31, '2027-01-31T12:00:00+00:00', '2027-01-31T00:00:00+00:00', '2027-02-28', a.UTC),
+            (31, '2027-02-15T12:00:00+00:00', '2027-01-31T00:00:00+00:00', '2027-02-28', a.UTC),
+            (31, '2027-02-27T23:59:59+00:00', '2027-01-31T00:00:00+00:00', '2027-02-28', a.UTC),
+            (31, '2027-02-28T00:00:00+00:00', '2027-02-28T00:00:00+00:00', '2027-03-31', a.UTC),
+            (31, '2027-02-28T12:00:00+00:00', '2027-02-28T00:00:00+00:00', '2027-03-31', a.UTC),
+            (31, '2027-04-29T23:59:59+00:00', '2027-03-31T00:00:00+00:00', '2027-04-30', a.UTC),
+            (31, '2027-04-30T00:00:00+00:00', '2027-04-30T00:00:00+00:00', '2027-05-31', a.UTC),
+            (31, '2027-04-30T12:00:00+00:00', '2027-04-30T00:00:00+00:00', '2027-05-31', a.UTC),
+            (31, '2028-02-28T23:59:59+00:00', '2028-01-31T00:00:00+00:00', '2028-02-29', a.UTC),
+            (31, '2028-02-29T00:00:00+00:00', '2028-02-29T00:00:00+00:00', '2028-03-31', a.UTC),
+            (31, '2028-02-29T12:00:00+00:00', '2028-02-29T00:00:00+00:00', '2028-03-31', a.UTC),
+            (30, '2027-02-15T12:00:00+00:00', '2027-01-30T00:00:00+00:00', '2027-02-28', a.UTC),
+            (30, '2027-02-28T00:00:00+00:00', '2027-02-28T00:00:00+00:00', '2027-03-30', a.UTC),
+            (30, '2027-04-30T00:00:00+00:00', '2027-04-30T00:00:00+00:00', '2027-05-30', a.UTC),
+            (30, '2028-02-29T00:00:00+00:00', '2028-02-29T00:00:00+00:00', '2028-03-30', a.UTC),
+            (29, '2027-02-15T12:00:00+00:00', '2027-01-29T00:00:00+00:00', '2027-02-28', a.UTC),
+            (29, '2027-02-28T00:00:00+00:00', '2027-02-28T00:00:00+00:00', '2027-03-29', a.UTC),
+            (29, '2028-02-28T23:59:59+00:00', '2028-01-29T00:00:00+00:00', '2028-02-29', a.UTC),
+            (29, '2028-02-29T00:00:00+00:00', '2028-02-29T00:00:00+00:00', '2028-03-29', a.UTC),
+            # Existing normal days unchanged
+            (1,  '2027-02-15T12:00:00+00:00', '2027-02-01T00:00:00+00:00', '2027-03-01', a.UTC),
+            (18, '2027-02-17T23:59:59+00:00', '2027-01-18T00:00:00+00:00', '2027-02-18', a.UTC),
+            (18, '2027-02-18T00:00:00+00:00', '2027-02-18T00:00:00+00:00', '2027-03-18', a.UTC),
+            # Non-UTC timezones (Asia/Shanghai & America/Los_Angeles across DST)
+            (31, '2027-02-27T16:00:00+00:00', '2027-02-28T00:00:00+08:00', '2027-03-31', a.CN),
+            (31, '2027-02-27T15:59:59+00:00', '2027-01-31T00:00:00+08:00', '2027-02-28', a.CN),
+            (31, '2027-02-28T08:00:00+00:00', '2027-02-28T00:00:00-08:00', '2027-03-31', a.LA),
+            (31, '2027-03-31T07:00:00+00:00', '2027-03-31T00:00:00-07:00', '2027-04-30', a.LA),
+        ]
+        for day_num, at_iso, start_iso, next_date, zone in cases:
+            with self.subTest(day=day_num, at=at_iso, zone=str(zone)):
+                start, end = a.period(epoch(at_iso), day_num, zone)
+                self.assertEqual(start, epoch(start_iso))
+                self.assertEqual(end, next_date)
+        for bad_day in (0, -1, 32, 99, True, '31'):
+            with self.assertRaises(ValueError):
+                a.period(epoch('2027-01-15T00:00:00+00:00'), bad_day, a.UTC)
+
     def test_stale_and_unknown(self):
         self.assertIsNone(a.bill(None,BASE)['used'])
         b = dict(date='2001-01-01', reset='2001-02-01', used=200, limit=100)
@@ -668,6 +713,158 @@ class Private(unittest.TestCase):
         # Stale revision and invalid ID return 409
         self.assertEqual(req('/gate/services',{'action':'reorder','order':desired,'revision':0},hdr)[0].status,409)
         self.assertEqual(req('/gate/services',{'action':'reorder','order':['dmit','bad_id'],'revision':1},hdr)[0].status,409)
+
+    def test_legacy_bandwagon_bill_compat_and_switch_to_metered(self):
+        # 1. With bill.json present, bandwagon remains in backward-compatible bill mode
+        m = self.service()
+        card = next(c for c in m.view()['cards'] if c['id'] == 'bandwagon')
+        self.assertEqual(card['mode'], 'bill')
+        self.assertIn('bill', m.available['bandwagon'])
+        self.assertEqual(m.view()['quotas']['bandwagon']['limit'], 987654321)
+
+        # Simulate pre-existing status.json from bill mode where bandwagon has stale used
+        # accumulated from an earlier cycle (since = 2026-12-01 < 2026-12-31T00:00Z).
+        t0 = epoch('2026-12-31T11:50:00+00:00')
+        old_since = epoch('2026-12-01T00:05:00+00:00')
+        m.data.setdefault('hosts', {})['bandwagon'] = dict(
+            sample=dict(sample(), at=t0),
+            rates=dict(cpu=10.0, rx=1.0, tx=1.0),
+            note=None,
+            used=1234567890,
+            since=old_since,
+            gaps=False,
+            trend=[],
+            received=t0,
+            attempted=t0,
+            error=None,
+        )
+        monitor.save(m.data)
+        m.close()
+
+        # 2. Remove bill.json and configure bandwagon_gib=500, bandwagon_day=31 in sources.json
+        (self.private/'bill.json').unlink()
+        cfg = s.read('sources.json')
+        cfg.update(bandwagon_gib=500, bandwagon_day=31)
+        (self.private/'sources.json').write_text(json.dumps(cfg))
+        (self.private/'sources.json').chmod(0o600)
+
+        m = self.service()
+        self.assertNotIn('bill', m.available['bandwagon'])
+        with patch('time.time', return_value=t0 + 30):
+            view = m.view()
+            card = next(c for c in view['cards'] if c['id'] == 'bandwagon')
+            self.assertEqual(card['mode'], 'metered')
+            self.assertEqual(card['limit'], 500)
+            self.assertEqual(card['day'], 31)
+            q_before = view['quotas']['bandwagon']
+            # Old cycle used (since < 2026-12-31T00:00Z) must NOT leak into new period
+            self.assertIsNone(q_before['used'])
+            self.assertEqual(q_before['limit'], 500 * 2**30)
+            self.assertEqual(q_before['next'], '2027-01-31')
+
+        # Collect two fresh samples in the new cycle
+        s1 = dict(sample(30), at=t0 + 30)
+        s2 = dict(sample(60), at=t0 + 60)
+        with patch('sources.snapshot', return_value=s1), patch('time.time', return_value=t0 + 30):
+            m.collect('bandwagon', t0 + 30)
+        with patch('sources.snapshot', return_value=s2), patch('time.time', return_value=t0 + 60):
+            m.collect('bandwagon', t0 + 60)
+            q = m.view()['quotas']['bandwagon']
+            self.assertFalse(q['stale'])
+            self.assertFalse(q.get('expired', False))
+            self.assertEqual(q['limit'], 500 * 2**30)
+            self.assertEqual(q['used'], 150)
+            self.assertEqual(q['limit'] - q['used'], 500 * 2**30 - 150)
+            self.assertEqual(q['since'], t0 + 30)
+            self.assertEqual(q['next'], '2027-01-31')
+
+        # Editing only expires on bandwagon while inheriting 500/31 keeps current-cycle used intact
+        rev = m.view()['revision']
+        m.change(dict(action='edit', id='bandwagon', kind='vps', name='搬瓦工',
+                      limit=500, day=31, expires='2027-12-31', revision=rev))
+        with patch('time.time', return_value=t0 + 65):
+            q_after = m.view()['quotas']['bandwagon']
+            self.assertEqual(q_after['used'], 150)
+            self.assertFalse(q_after['stale'])
+
+        # Restart persists edited limit/day
+        m.close()
+        m = self.service()
+        card = next(c for c in m.view()['cards'] if c['id'] == 'bandwagon')
+        self.assertEqual((card['mode'], card['limit'], card['day'], card['expires']),
+                         ('metered', 500, 31, '2027-12-31'))
+
+    def test_legacy_generic_quotas_and_web_edit_persistence(self):
+        import catalog
+        (self.private/'bill.json').unlink()
+
+        # Generic quotas.<host_id>.limit_gib / day with backward-compatible dmit_gib / dmit_day
+        cfg = s.read('sources.json')
+        cfg['quotas'] = {
+            'bandwagon': {'limit_gib': 500, 'day': 31},
+            'huanacloud': {'limit_gib': 1000, 'day': 30},
+        }
+        (self.private/'sources.json').write_text(json.dumps(cfg))
+        (self.private/'sources.json').chmod(0o600)
+
+        m = self.service()
+        cards = {c['id']: c for c in m.view()['cards']}
+        self.assertEqual((cards['bandwagon']['mode'], cards['bandwagon']['limit'], cards['bandwagon']['day']),
+                         ('metered', 500, 31))
+        self.assertEqual((cards['huanacloud']['mode'], cards['huanacloud']['limit'], cards['huanacloud']['day']),
+                         ('metered', 1000, 30))
+        self.assertEqual((cards['dmit']['mode'], cards['dmit']['limit'], cards['dmit']['day']),
+                         ('metered', 256, 5))
+        m.close()
+
+        # Invalid quota day/fields in sources.json must fail validation
+        for bad in [
+            {'bandwagon_day': 32},
+            {'bandwagon_day': 0},
+            {'dmit_day': 32},
+            {'quotas': {'bandwagon': {'day': 32}}},
+            {'quotas': {'unknown_host': {'limit_gib': 100, 'day': 1}}},
+            {'quotas': {'bandwagon': {'limit_gib': 100, 'limit': 100}}},
+        ]:
+            bad_cfg = s.read('sources.json')
+            bad_cfg.pop('quotas', None)
+            bad_cfg.update(bad)
+            (self.private/'sources.json').write_text(json.dumps(bad_cfg))
+            (self.private/'sources.json').chmod(0o600)
+            with self.assertRaises(ValueError):
+                s.settings()
+
+        # Restore clean sources.json (no bandwagon_gib / quotas) and clean state
+        clean_cfg = json.loads((ROOT/'examples/sources.json.example').read_text())
+        (self.private/'sources.json').write_text(json.dumps(clean_cfg))
+        (self.private/'sources.json').chmod(0o600)
+        (self.base/'state/status.json').unlink()
+
+        # Start without bill.json -> bandwagon defaults to metered unlimited, editable via Web settings
+        m = self.service()
+        card = next(c for c in m.view()['cards'] if c['id'] == 'bandwagon')
+        self.assertEqual((card['mode'], card['limit'], card['day']), ('metered', 0, 1))
+
+        # Day 0 / 32 rejected, day 29/30/31 accepted and persisted across restart
+        for bad_day in (0, 32):
+            with self.assertRaises(catalog.Invalid):
+                m.change(dict(action='edit', id='bandwagon', kind='vps', name='搬瓦工',
+                              limit=500, day=bad_day, revision=m.view()['revision']))
+        m.change(dict(action='edit', id='bandwagon', kind='vps', name='搬瓦工',
+                      limit=500, day=31, revision=m.view()['revision']))
+        # Also verify JMS and push agent accept day=31
+        m.change(dict(action='edit', id='jms', kind='jms', name='Just My Socks',
+                      day=31, revision=m.view()['revision']))
+        push_sid = self.add_agent(m, name='MonthEndVPS', limit=200, day=31, zone='UTC')
+        m.close()
+
+        # Restart and verify nothing reverts
+        m = self.service()
+        cards = {c['id']: c for c in m.view()['cards']}
+        self.assertEqual((cards['bandwagon']['mode'], cards['bandwagon']['limit'], cards['bandwagon']['day']),
+                         ('metered', 500, 31))
+        self.assertEqual(cards['jms']['day'], 31)
+        self.assertEqual((cards[push_sid]['limit'], cards[push_sid]['day']), (200, 31))
 
 
 if __name__=='__main__':

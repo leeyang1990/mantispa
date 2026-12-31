@@ -55,9 +55,50 @@ def settings():
     if not re.fullmatch(r'[a-z][a-z0-9_-]{0,30}', data['ssh_user']):
         raise ValueError
     plan = {k: nat(data[k]) for k in ('dmit_day','jms_day','dmit_gib','huanacloud_mbps')}
-    if not (1 <= plan['dmit_day'] <= 28 and 1 <= plan['jms_day'] <= 28 and
+    if not (1 <= plan['dmit_day'] <= 31 and 1 <= plan['jms_day'] <= 31 and
             1 <= plan['dmit_gib'] < 2**22 and plan['huanacloud_mbps'] > 0):
         raise ValueError
+    for host in HOSTS:
+        if host == 'dmit':
+            continue
+        gib_key = f'{host}_gib'
+        day_key = f'{host}_day'
+        if data.get(gib_key) is not None:
+            gib = nat(data[gib_key])
+            if not 0 <= gib <= 4000000:
+                raise ValueError
+            plan[gib_key] = gib
+        if data.get(day_key) is not None:
+            day = nat(data[day_key])
+            if not 1 <= day <= 31:
+                raise ValueError
+            plan[day_key] = day
+    if data.get('quotas') is not None:
+        raw_quotas = data['quotas']
+        if not isinstance(raw_quotas, dict):
+            raise ValueError
+        quotas = {}
+        for host, entry in raw_quotas.items():
+            if host not in HOSTS or not isinstance(entry, dict):
+                raise ValueError
+            if set(entry) - {'limit_gib', 'limit', 'day'}:
+                raise ValueError
+            if 'limit_gib' in entry and 'limit' in entry:
+                raise ValueError
+            norm = {}
+            lim_key = 'limit_gib' if 'limit_gib' in entry else ('limit' if 'limit' in entry else None)
+            if lim_key is not None and entry[lim_key] is not None:
+                gib = nat(entry[lim_key])
+                if not 0 <= gib <= 4000000:
+                    raise ValueError
+                norm['limit_gib'] = gib
+            if 'day' in entry and entry['day'] is not None:
+                day = nat(entry['day'])
+                if not 1 <= day <= 31:
+                    raise ValueError
+                norm['day'] = day
+            quotas[host] = norm
+        plan['quotas'] = quotas
     tcp = {name: endpoint(data['tcp'][name]) for name in HOSTS+NODES}
     ssh = read('targets.json')
     if set(ssh) != set(HOSTS):

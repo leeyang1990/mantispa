@@ -763,12 +763,12 @@ function settingsHTML(item){
   const direction=item.direction||'both';
   const mode=item.unlimited?'unlimited':item.limit?'limit':track?'unknown':'unlimited';
   return `<details class="options" ${view==='edit'?'open':''}><summary>${item.mode==='bill'?'到期日期':track?'流量套餐、重置与延迟':'流量套餐与重置'}${view==='add'?'（选填）':''}</summary><div class="pairs">
-    ${Object.hasOwn(item,'limit')?`<label>流量套餐<select name="mode" id="mode">
+    ${item.mode!=='bill'&&Object.hasOwn(item,'limit')?`<label>流量套餐<select name="mode" id="mode">
       ${track?'<option value="unknown">暂不设额度</option>':''}
       <option value="unlimited" ${mode==='unlimited'?'selected':''}>不限流量</option>
       <option value="limit" ${mode==='limit'?'selected':''}>限量套餐</option></select></label>
       <label id="allowance" ${mode==='limit'?'':'hidden'}>额度（GiB）<input name="limit" type="number" min="1" max="4000000" value="${item.limit||''}"></label>
-      <label>每月重置日<input name="day" type="number" min="1" max="28" value="${item.day||1}"></label>`:''}
+      <label>每月重置日<input name="day" type="number" min="1" max="31" value="${item.day||1}"><small class="sub-muted">29–31 日在小月自动按月末结算</small></label>`:''}
     ${track?`<label>流量统计<select name="direction">${[['both','双向合计'],['tx','仅出站'],['rx','仅入站']].map(([v,t])=>`<option value="${v}" ${direction===v?'selected':''}>${t}</option>`).join('')}</select></label>
       <label>时区<input name="zone" list="zones" value="${esc(zone)}"></label><datalist id="zones"><option>Asia/Shanghai</option><option>UTC</option><option>America/Los_Angeles</option></datalist>
       <label>TCP 延迟端口<input name="port" type="number" min="1" max="65535" placeholder="留空关闭测量" value="${item.port||''}"></label>`:''}
@@ -777,7 +777,7 @@ function settingsHTML(item){
 }
 let choices=[];
 function subscriptionFields(item,editing,importing){
-  const basic=`<label>每月重置日（洛杉矶时间）<input type="number" name="day" required min="1" max="28" value="${item.day||13}"></label>`;
+  const basic=`<label>每月重置日（洛杉矶时间）<input type="number" name="day" required min="1" max="31" value="${item.day||13}"><small class="sub-muted">29–31 日在小月自动按月末结算</small></label>`;
   if(importing)return basic+'<p>用量、额度和节点从已选来源读取。</p>';
   const secret=(key,label,hint,max)=>`<label>${label}<input name="${key}" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="${max}" data-1p-ignore data-bwignore placeholder="${editing?'留空保留原值':hint}" ${editing?'':'required'}></label>`;
   const inputs=`<p>额度和用量从官方接口获取。仅填写已获授权的节点，保存后不显示原值。</p>

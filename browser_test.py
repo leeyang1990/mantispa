@@ -207,6 +207,8 @@ def exercise(browser, read_only):
                 press('[data-edit=example]')
                 assert find('#serviceName').input_value()=='示例主机'
                 assert find('#mode').is_visible()
+                assert find('#serviceForm input[name=day]').get_attribute('max')=='31'
+                assert '29–31 日' in find('#serviceForm').inner_text()
                 press('[data-cancel]')
                 press('[data-remove=example]')
                 assert find('#confirm').is_visible()
@@ -216,6 +218,8 @@ def exercise(browser, read_only):
                 assert find('[name=tcp]').is_visible()
                 press('[data-kind=jms]')
                 assert find('input[name=counter]').is_visible() and find('#save').is_enabled()
+                assert find('#serviceForm input[name=day]').get_attribute('max')=='31'
+                assert '29–31 日' in find('#serviceForm').inner_text()
                 assert find('#serviceForm [type=password]').count()==7
                 press('[data-cancel]')
                 press('#back')

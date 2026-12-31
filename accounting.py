@@ -1,5 +1,6 @@
 """Calendar rules and derivations from cumulative Linux counters."""
-from datetime import datetime, timedelta
+import calendar
+from datetime import datetime
 from statistics import median
 from zoneinfo import ZoneInfo
 
@@ -14,13 +15,38 @@ MAX_GAP = 45
 MIN_TIMEOUTS = 3
 
 
+def _clamp_day(year, month, day):
+    return min(day, calendar.monthrange(year, month)[1])
+
+
+def _shift_month(year, month, delta):
+    total = year * 12 + (month - 1) + delta
+    return total // 12, total % 12 + 1
+
+
+def _month_start(year, month, day, zone):
+    return datetime(year, month, _clamp_day(year, month, day), 0, 0, 0, tzinfo=zone)
+
+
 def period(at, day, zone):
-    start = datetime.fromtimestamp(at, zone).replace(day=day, hour=0, minute=0,
-                                                     second=0, microsecond=0)
+    if type(day) is not int or not 1 <= day <= 31:
+        raise ValueError('reset day must be between 1 and 31')
+    now = datetime.fromtimestamp(at, zone)
+    year, month = now.year, now.month
+    start = _month_start(year, month, day, zone)
     if start.timestamp() > at:
-        start = (start-timedelta(days=28)).replace(day=day)
-    end = (start.replace(day=1)+timedelta(days=32)).replace(day=day)
+        year, month = _shift_month(year, month, -1)
+        start = _month_start(year, month, day, zone)
+    next_year, next_month = _shift_month(year, month, 1)
+    end = _month_start(next_year, next_month, day, zone)
     return int(start.timestamp()), end.date().isoformat()
+
+
+def _legacy_quota(host, plan):
+    q = (plan.get('quotas') or {}).get(host) or {}
+    limit = q.get('limit_gib', plan.get(f'{host}_gib'))
+    day = q.get('day', plan.get(f'{host}_day', 1))
+    return limit, day
 
 
 def cycle(host, at, plan):
@@ -28,7 +54,8 @@ def cycle(host, at, plan):
         return period(at,plan['day'],ZoneInfo(plan['zone']))
     if 'limit' in plan:
         return period(at, plan['day'], UTC) if plan['limit'] else period(at, 1, CN)
-    return period(at, plan['dmit_day'], UTC) if host == 'dmit' else period(at, 1, CN)
+    limit, day = _legacy_quota(host, plan)
+    return period(at, day, UTC) if limit else period(at, 1, CN)
 
 
 def change(a, b, bits):
@@ -44,7 +71,8 @@ def advance(host, prev, s, plan):
     """Never allocate bytes from before a reset to the new billing period."""
     old = prev.get('sample')
     start, _ = cycle(host, s['at'], plan)
-    same_period = old and old['at'] >= start
+    prev_since = prev.get('since')
+    same_period = bool(old and old['at'] >= start and (prev_since is None or prev_since >= start))
     used = prev.get('used') if same_period else None
     since = prev.get('since') if same_period else s['at']
     gaps = prev.get('gaps', False) if same_period else False
@@ -150,12 +178,19 @@ def presence(card, state, now, peers, watching):
 def metered(host, state, now, plan):
     start, end = cycle(host, now, plan)
     at = state.get('sample', {}).get('at')
-    current = at is not None and start <= at <= now+5
+    since = state.get('since')
+    current = (at is not None and start <= at <= now+5
+               and (since is None or since >= start))
+    if 'limit' in plan:
+        limit = (plan.get('limit') or 0)*2**30 or None
+    else:
+        legacy_gib, _ = _legacy_quota(host, plan)
+        limit = (legacy_gib or 0)*2**30 or None
     return dict(used=state.get('used') if current else None, at=at if current else None,
-                since=state.get('since') if current else None,
+                since=since if current else None,
                 gaps=state.get('gaps') if current else False,
                 stale=not current or now-at > FRESH or bool(state.get('error')),
-                limit=((plan.get('limit') or 0)*2**30 or None) if 'limit' in plan else (plan['dmit_gib']*2**30 if host=='dmit' else None), next=end)
+                limit=limit, next=end)
 
 
 def bill(snapshot, now):

@@ -119,6 +119,7 @@ button.danger{background:var(--red);color:#fff}
 .options{margin-top:8px}
 .options summary{color:var(--blue);padding:7px 0;font-weight:550}
 #serviceForm label{font-weight:500;color:var(--ink)}
+#serviceForm label small{display:block;font-weight:400;margin-top:4px}
 :is(.add,.edit) #detail,#serviceForm{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 #serviceForm .actions,#serviceForm .switch,#serviceForm #notice{flex:none;margin-block:7px}
 #serviceForm .actions{padding-top:10px;margin-bottom:0}

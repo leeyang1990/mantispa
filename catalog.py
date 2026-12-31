@@ -46,14 +46,29 @@ def legacy():
     tcp, ssh, counter, plan = s.settings()
     hw = s.read('hardware.json') if (s.CONFIG/'hardware.json').exists() else {}
     bill = s.read('bill.json') if (s.CONFIG/'bill.json').exists() else None
-    accounting.bill(bill,int(time.time()))
+    if bill is not None:
+        accounting.bill(bill,int(time.time()))
     result = {}
+    quotas = plan.get('quotas') or {}
     for key,name in zip(s.HOSTS, ('搬瓦工','华纳云','DMIT')):
         result[key] = dict(kind='vps', name=name, addr=tcp[key], ssh=ssh[key], key=key,
                            meta=info(hw.get(key,{})), day=1, limit=None)
-    result['bandwagon']['bill'] = bill
     result['huanacloud']['bandwidth'] = plan['huanacloud_mbps']
     result['dmit'].update(limit=plan['dmit_gib'], day=plan['dmit_day'])
+    for key in s.HOSTS:
+        if key != 'dmit':
+            if f'{key}_gib' in plan:
+                result[key]['limit'] = plan[f'{key}_gib'] or None
+            if f'{key}_day' in plan:
+                result[key]['day'] = plan[f'{key}_day']
+        if key in quotas:
+            q = quotas[key]
+            if 'limit_gib' in q:
+                result[key]['limit'] = q['limit_gib'] or None
+            if 'day' in q:
+                result[key]['day'] = q['day']
+    if bill:
+        result['bandwagon']['bill'] = bill
     result['jms'] = dict(kind='jms', name='Just My Socks', meta=info(hw.get('jms',{})),
                          nodes={k:tcp[k] for k in s.NODES}, counter=counter, day=plan['jms_day'])
     return result
@@ -62,7 +77,7 @@ def legacy():
 def parse(raw):
     kind = raw['kind']
     item = dict(kind=kind, name=label(raw['name']), meta=info(raw.get('meta',{})),
-                day=number(raw.get('day',1),1,28))
+                day=number(raw.get('day',1),1,31))
     if kind == 'vps':
         item.update(addr=s.endpoint(raw['tcp']),limit=number(raw.get('limit',0),0,4000000) or None)
         if 'ssh' in raw:
@@ -73,7 +88,9 @@ def parse(raw):
             s.check(s.CONFIG/(ident+'_ed25519'))
             s.check(s.CONFIG/'known_hosts')
             item.update(key=ident,ssh=(*s.endpoint(dict(ip=item['addr'][0],port=ssh['port'])),ssh['user']))
-        if 'bill' in raw:
+        if raw.get('bill') is not None:
+            if not raw['bill']:
+                raise ValueError
             accounting.bill(raw['bill'],int(time.time()))
             item['bill']=raw['bill']
         if 'bandwidth' in raw:
@@ -113,7 +130,7 @@ def record(key,profile):
         result['day']=profile['day']
     if 'expires' in profile['meta']:
         result['expires']=profile['meta']['expires']
-    if profile['kind']=='vps' and 'bill' not in profile:
+    if profile['kind']=='vps' and not profile.get('bill'):
         result.update(limit=profile.get('limit') or 0,day=profile['day'])
     return result
 
@@ -151,7 +168,7 @@ def subscription(values, name, day, previous=None):
             nodes[node]=read_target(value,node.upper())
     if len({(v['ip'],v['port']) for v in nodes.values()})!=len(s.NODES):
         raise Invalid('六个节点的地址和端口组合不能重复')
-    return dict(kind='jms',name=label(name),day=number(day,1,28),counter_host=match[1],
+    return dict(kind='jms',name=label(name),day=number(day,1,31),counter_host=match[1],
                 counter=link,nodes=nodes,meta=old.get('meta',{}))
 
 
@@ -209,7 +226,7 @@ def validate_change(action, incoming, records, available):
         raise Invalid('服务类型与来源不符')
     entry['name']=label(incoming.get('name'))
     if item['kind']=='jms':
-        entry['day']=number(incoming.get('day',item['day']),1,28)
+        entry['day']=number(incoming.get('day',item['day']),1,31)
     elif item['kind']=='vps':
         if item.get('push'):
             from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -236,9 +253,9 @@ def validate_change(action, incoming, records, available):
                 raise Invalid('到期日期无效') from None
         else:
             entry.pop('expires',None)
-        if 'bill' not in item:
+        if not item.get('bill'):
             entry['limit']=number(incoming.get('limit',entry['limit']),0,4000000)
-            entry['day']=number(incoming.get('day',entry['day']),1,28) if entry['limit'] or item.get('push') else 1
+            entry['day']=number(incoming.get('day',entry['day']),1,31) if entry['limit'] or item.get('push') else 1
             if entry.get('unlimited'):
                 entry['limit']=0
     for other in records:

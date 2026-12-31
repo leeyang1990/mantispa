@@ -88,7 +88,8 @@ class Monitor:
             card=dict(row,keys=list(endpoints),meta=agent.get('meta',p.get('meta',{})),missing=not bool(p),
                       tcpOnly=bool(p.get('addr') and not p.get('ssh') and key in self.data.get('connections',{})),
                       bandwidth=p.get('bandwidth'),day=row.get('day',p.get('day',1)),
-                      limit=row.get('limit',0),mode='bill' if 'bill' in p else 'metered',
+                      limit=row['limit'] if 'limit' in row and row['limit'] is not None else (p.get('limit') or 0),
+                      mode='bill' if p.get('bill') else 'metered',
                       probe=bool(p.get('ssh') or row.get('push')))
             service=dict(card=card,bill=p.get('bill'))
             self.services.append(service)
@@ -183,8 +184,12 @@ class Monitor:
                         if old_nodes[node]!=addr:
                             for r in new.get('history',[]):
                                 r['values'].pop(node,None)
-                if any(before.get(k)!=after.get(k) for k in ('day','zone','direction')) or (
-                        not before.get('push') and bool(before.get('limit'))!=bool(after.get('limit'))):
+                old_profile=self.available.get(key) or {}
+                before_day=before.get('day',old_profile.get('day',1))
+                before_limit=before.get('limit',old_profile.get('limit') or 0)
+                if (before_day!=after.get('day')
+                        or any(before.get(k)!=after.get(k) for k in ('zone','direction'))
+                        or (not before.get('push') and bool(before_limit)!=bool(after.get('limit')))):
                     new.get('hosts',{}).pop(key,None)
                 if (before.get('port')!=after.get('port') or
                         self.available[key].get('addr')!=found[key].get('addr')):
